@@ -49,7 +49,7 @@ scripts/collect_dataset.py
 tests/agent/                          own conftest.py, and fake_claude.py (a fake `claude` executable)
 ```
 
-Until A's code lands, B tests against a fake in-process `MCPServer` with canned results shaped as in section 2. B imports only these names from A: everything in `contracts.py`; `EvidenceService`, `SnapshotStore`, `collect_snapshot`; `normalize_url`, `url_key`, `defang_url`, `defang_text`, `refang`, `site_key`, `InvalidUrl`; `build_server` (tests only).
+Until A's code lands, B tests against a fake in-process `MCPServer` with canned results shaped as in section 2. B imports only these names from A: everything in `contracts.py`; `EvidenceService`, `SnapshotStore`, `collect_snapshot`; `normalize_url`, `url_key`, `defang_url`, `defang_text`, `refang`, `site_key`, `InvalidUrl`; `EvidenceError`; `INSTRUCTIONS` and `DESCRIPTIONS` from `mcp_server` (to fingerprint them); `build_server` (tests only).
 
 ## 2. Contract
 
@@ -245,7 +245,7 @@ class CheckResult(BaseModel):
 
 ### Backends and setup
 
-`async def run_check(url, version: Literal["A","B","C"], *, backend: Backend, server, config, skill_text=None) -> CheckResult` builds the prompts, calls the backend, validates the output, checks grounding and applies the outcome rules. `server` is a `StdioServerParameters` (or an `MCPServer` in `api` tests), or `None` for A. In production it runs `sys.executable -m phishscope.mcp_server` with `PHISHSCOPE_TARGET_URL` set to the URL.
+`async def run_check(url, version: Literal["A","B","C"], *, backend: Backend, server, config, skill_text=None) -> CheckResult` builds the prompts, calls the backend, validates the output, checks grounding and applies the outcome rules. `server` is a `StdioServerParameters` (or an `MCPServer` in `api` tests), or `None` for A. In production it runs `sys.executable -m phishscope.mcp_server` with `PHISHSCOPE_TARGET_URL` set to the URL. A server that does not start stops the whole run (on `claude-code`, the start-up check below does this).
 
 A backend has `name`, `version` and `async run(*, system, user_text, schema, server, config) -> BackendReply`. The reply holds: `stop` (`answered` or a failure `Outcome`), `output` (JSON text or `None`), `tool_calls`, `answered_by`, `fallback_ran`, `refusal_category`, `cost_usd`, `model_seconds`, `usage`. Tool names in it are the short names.
 
@@ -253,7 +253,7 @@ A backend has `name`, `version` and `async run(*, system, user_text, schema, ser
 - Order of precedence: `--backend`, then the real environment, then `.env`, then the default. **Never fall back from one backend to the other.** If the chosen one is not ready, exit 4 and name both options.
 - **`phishscope setup`** asks which backend to use. For `api` it reads the key with `getpass`; if stdin is not a terminal it refuses, because `getpass` could echo, and says to edit `.env`. It rejects an empty key and anything starting with `sk-ant-oat` (a subscription token, which this project must not hold). For `claude-code` it stores only that choice, and checks `claude --version` and `claude auth status`; it shows "signed in" or "run `claude` and sign in yourself", and nothing else from that output.
 - `.env` is in the project root. Write `.env.tmp` with mode 0600, rename it into place, and delete it on failure; keep other lines; refuse to follow a symlink. Never print or log the key.
-- `config.py` parses `.env` itself (`ANTHROPIC_API_KEY` and the three `PHISHSCOPE_` settings of B only) and **never changes `os.environ`**. The key goes only to `AsyncAnthropic(api_key=...)`. With no key found, let the SDK look for an `ant auth login` profile.
+- `config.py` parses `.env` itself (`ANTHROPIC_API_KEY` and the three `PHISHSCOPE_` settings of B only) and **never changes `os.environ`**. A `.env` that is not UTF-8 is a settings error (exit 2), and `setup` leaves it as it is. The key goes only to `AsyncAnthropic(api_key=...)`. With no key found, let the SDK look for an `ant auth login` profile.
 
 ### The `claude-code` backend
 
@@ -335,7 +335,7 @@ Record each `ToolCallRecord` from the message's `tool_use` blocks and the matchi
 | `schema_enforcement_failed` | `schema_failed` |
 | `max_tokens`, `model_context_window_exceeded` | `truncated` |
 | `tool_use` (iteration limit reached) | `loop_limit` |
-| `anthropic.APIError` after the SDK's own retries | `api_error`; authentication and permission errors stop the whole run instead |
+| `anthropic.APIError` after the SDK's own retries | `api_error`; authentication, permission, not-found and bad-request errors (a rejected key, a wrong model name) stop the whole run instead, because the next case would fail too |
 
 `schema_failed` and `invalid_output` get one retry as a new conversation. The cost and time of both attempts count. A failed lookup is not a failed check: the model lists it in `missing_evidence`.
 
@@ -363,7 +363,7 @@ No coder may add answers, hints or examples. `load_skill(path) -> str` raises `S
 ### CLI
 
 - `phishscope setup`, described above.
-- `phishscope check URL [--version A|B|C] [--backend api|claude-code] [--replay DIR] [--json]`. The output names the backend and the model that answered. Every URL and hostname printed goes through `defang_text`. Each evidence line is marked `verified`, `not verified` or `no tool`. Exit codes: 0 verdict, 1 no verdict (states the outcome), 2 bad input or skill not ready, 3 cost approval needed, 4 backend not ready (no key, or Claude Code missing, too old or not signed in).
+- `phishscope check URL [--version A|B|C] [--backend api|claude-code] [--replay DIR] [--json]`. The output names the backend and the model that answered. Every URL and hostname printed goes through `defang_text`. Each evidence line is marked `verified`, `not verified` or `no tool`. Exit codes: 0 verdict, 1 no verdict (states the outcome), 2 bad input or skill not ready, 3 cost approval needed, 4 backend not ready (no key, or Claude Code missing, too old or not signed in) or the run had to stop (rejected key or model, rate limit, evidence server that did not start).
 - `phishscope eval run|injection|report`, section 6.
 
 ## 5. Grounding check (`grounding.py`)
@@ -371,11 +371,15 @@ No coder may add answers, hints or examples. `load_skill(path) -> str` raises `S
 `check_grounding(verdict, tool_calls) -> GroundingReport`, pure code with no model. For each item with a real tool:
 
 1. **Citation.** Some successful call to `tool` has JSON where `field` resolves (grammar: `name`, `[n]`, `.`) and the value there equals `value`. Strings compare after `refang`, trimming and case folding; for strings over 80 characters, a copied part of 20 or more characters is enough. Other types compare as `json.loads(value) == actual` with the same type, so `true` is not `1`, and `[]` can support "no MX records".
-2. **Numbers.** Every run of digits in `fact`, without leading zeros, appears as a run of digits somewhere in that tool's result.
+2. **Numbers and dates.** All of these hold:
+   - Every run of digits in `fact`, without leading zeros, appears as a run of digits somewhere in that tool's result.
+   - If the cited `value` is a number or a date and `fact` contains digits, the value's own digits are among them. Another number from the result cannot stand in.
+   - Every full date in `fact` (`2026-11-28`, or with a month name such as `28 November 2026`) is a date in that result, with day, month and year agreeing. A month name next to a number without the rest of the date fails.
+   - `fact` spells no number in words (two to nineteen, the tens, hundred, thousand, million, dozen, and "one" before a unit of time), since that cannot be checked. Host names and words copied from the cited value do not count.
 
 `grounded` means both hold. The report gives counts for: items with a tool, citation matches, number matches, grounded, and items with `tool="none"`. The headline is grounded over items with a tool. The `none` share is always shown beside it, so that uncited claims cannot hide.
 
-**Limit, to be stated in the README:** this proves that a cited value exists and that the numbers in the sentence are real. It does not prove that the wording or the conclusion drawn from it is right.
+**Limit, to be stated in the README:** this proves that a cited value exists and that the numbers and dates in the sentence are real. It does not prove that the wording or the conclusion drawn from it is right. A quantity without a number word ("a week ago", "twice", "a single record") is not checked, and neither is the order of day and month in a date written only in figures.
 
 ## 6. Evaluation (Coder B)
 
@@ -383,9 +387,9 @@ No coder may add answers, hints or examples. `load_skill(path) -> str` raises `S
 
 - `candidates --accept-openphish-terms`: read `https://openphish.com/feed.txt` (it redirects to `raw.githubusercontent.com`; allow only those two hosts) and a sample of Tranco ranks 50,000 to 1,000,000 through its list API. Benign URLs also come from `data/benign_candidates.csv` (`url,category`), which the owner fills with login pages, small businesses, new legitimate domains and shared-hosting pages. The script cannot find those without crawling, so it does not try.
 - `candidates --phishing-file PATH --source-name NAME`: read phishing URLs from the owner's own file instead (one per line, or a CSV with a `url` column), for a source whose terms allow sending URLs to an API. It never contacts OpenPhish and does not need the terms flag. The two options exclude each other. Record the source name, and report it in the README.
-- Drop URLs that contain an email address (they may identify a victim), and keep one URL per `site_key`.
+- Drop URLs that contain an email address (they may identify a victim), also one percent-encoded several times, or in base64 or hex with other letters joined to it. Keep one URL per `site_key`.
 - `snapshot`: `collect_snapshot` for each URL, both classes interleaved in the same session. `--retry-errors` later.
-- `review`: show the defanged URL and saved evidence, and record the owner's label check. It never opens anything.
+- `review`: show the defanged URL and saved evidence, and record the owner's label check. It never opens anything. Once any row has a split, it can still mark rows reviewed but no longer changes a label or drops a row.
 - `split --seed N`: 20 dev and 60 test, balanced by class, grouped by `site_key`. Refuses to run twice, and refuses unless every benign URL and at least 20 phishing URLs are reviewed.
 - `status`: per class, show counts, reviewed, lookup errors, NXDOMAIN, and the share of URLs with a path. These expose shortcuts such as "dead domain" or "bare domain" that would inflate the results. Report them in the README.
 
@@ -395,8 +399,8 @@ No coder may add answers, hints or examples. `load_skill(path) -> str` raises `S
 
 `phishscope eval run --version rule|A|B|C --split dev|test [--backend api|claude-code] [--limit N] [--concurrency N] [--approve-cost USD]`, always in replay mode.
 
-- Append one JSON line per case to `results/raw/<split>-<version>-<backend>-<config_hash>.jsonl`. The hash covers backend, backend version, model, effort, prompts, schema and skill text, so results from two backends, or two Claude Code versions, never share a file or a pilot. A restarted run skips finished cases, so nothing is paid for twice; `api_error` cases run again.
-- **Cost gate:** a paid run of more than 5 cases needs a finished pilot of 5 dev cases with the same hash. Without `--approve-cost` at or above the estimate (mean pilot cost times cases, plus 25%), print the measured cost and the estimate and exit 3. Stop the run if the actual cost reaches the approved amount. The gate is the same on `claude-code`, where the message says that the amount is an API-equivalent estimate and that the run uses the plan's usage limits. A run stopped by a usage limit can be resumed later.
+- Append one JSON line per case to `results/raw/<split>-<version>-<backend>-<config_hash>.jsonl`. The hash covers backend, backend version, model, effort, prompts, schema, skill text and, for B and C, the server instructions and tool descriptions, so results from two backends, or two Claude Code versions, never share a file or a pilot. Each line also holds a digest of the case's label and of what the four tools say from its snapshot (for the injection test, of the built case). A restarted run skips a case only if its digest still matches, so nothing is paid for twice and nothing stale is reused; `api_error` cases run again.
+- **Cost gate:** a paid run of more than 5 cases needs a finished pilot of 5 dev cases with the same hash. Without `--approve-cost` at or above the estimate (mean pilot cost times cases, plus 25%), print the measured cost and the estimate and exit 3. Stop the run when the actual cost reaches the approved amount, counting each case still running at the higher of the pilot mean and the mean so far. `--concurrency` is at most 4. After any error that stops the run, or an unexpected one, no new case starts, the running ones finish and are saved, and the command exits 4. The gate is the same on `claude-code`, where the message says that the amount is an API-equivalent estimate and that the run uses the plan's usage limits. A run stopped by a usage limit can be resumed later.
 - `test` prints a warning and writes the number of test runs per version into the summary.
 
 **Rule:** flag as phishing if `age_days < 30` or `brand_matches` is not empty; otherwise benign. A failed lookup counts as no signal.
@@ -405,12 +409,12 @@ No coder may add answers, hints or examples. `load_skill(path) -> str` raises `S
 
 - Phishing caught: phishing cases answered `phishing`, over **all** phishing cases. Wrongly flagged: benign cases answered `phishing`, over **all** benign cases. `uncertain`, refusals and failures stay in both denominators and each has its own column.
 - 95% Wilson intervals for proportions. Reference values: 27/30 gives 0.7438 to 0.9654; 0/30 gives 0 to 0.1135; 30/30 gives 0.8865 to 1.
-- Two versions are compared on the same cases with an exact McNemar test (1 against 8 discordant gives p = 0.0390625). The report may call a difference real only if p < 0.05; otherwise it prints "no difference shown".
+- Two versions are compared on the same cases with an exact McNemar test (1 against 8 discordant gives p = 0.0390625). The report may call a difference real only if p < 0.05; otherwise it prints "no difference shown". Each result line holds a hash of what all versions share (`BASE`, user prefix, schema) and, for B and C, of `TOOLS` with the tool texts. Versions whose hashes differ are never compared; the report says so.
 - Grounded share, mean cost and mean time: bootstrap over URLs, fixed seed, 10,000 draws, because facts from one URL are not independent.
-- Report `answered_by` counts. If a fallback answered any case, also print the results without those cases.
+- Report `answered_by` counts. If a fallback answered any case, also print the results without those cases, showing 0 cases for a version that has none left.
 - **Time:** replay hides lookup time. Report model time, and the recorded lookup time (the sum of `elapsed_ms`) in a separate column. Do not present replay time as live time.
 
-`eval report` writes `results/summary.json` and `results/summary.md` with totals only, in one table per backend, each headed with the backend, its version and the model. The rule baseline appears in both. McNemar tests are run only within one backend. Published headline results should come from `api`; results from `claude-code` may be shown if labelled. The summary holds no URL, hostname, case id or free text from the model. Cells for versions that have not run say `not run`.
+`eval report` writes `results/summary.json` and `results/summary.md` with totals only, in one table per backend, each headed with the backend, its version and the model. The rule baseline appears in both. McNemar tests are run only within one backend. Published headline results should come from `api`; results from `claude-code` may be shown if labelled. The summary holds no URL, hostname, case id or free text from the model. Cells for versions that have not run say `not run`. A result whose label or evidence digest no longer matches `labels.csv`, the snapshots or the injection cases is left out, and the report says how many.
 
 ### Injection test
 

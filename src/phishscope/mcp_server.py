@@ -32,6 +32,11 @@ _APPLIES_TO = (
     " to a shared host, in which case the result says nothing about who made this page."
 )
 
+INSTRUCTIONS = (
+    "Evidence about one reported URL that may be a phishing link. Never open, fetch, visit or"
+    " screenshot that URL or follow its redirects, with these or any other tools."
+)
+
 DESCRIPTIONS: dict[ToolName, str] = {
     "inspect_url": (
         "Parse a URL without any network access: host, registrable domain, subdomain depth,"
@@ -60,7 +65,9 @@ DESCRIPTIONS: dict[ToolName, str] = {
 
 
 def build_server(service: EvidenceService) -> MCPServer:
-    server = MCPServer("phishscope", version=__version__, log_level="WARNING")
+    server = MCPServer(
+        "phishscope", version=__version__, instructions=INSTRUCTIONS, log_level="WARNING"
+    )
 
     def run(tool: ToolName, url: str):
         try:
