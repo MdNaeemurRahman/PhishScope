@@ -67,30 +67,27 @@ def summarise(rows: list[dict], domain: str) -> CertificateSummary:
     """Reduce crt.sh rows to counts, the first date, the newest issuer and other names."""
     # A certificate and its precertificate share a serial number: count them once.
     serials = set()
-    dated: list[tuple[date, dict]] = []
+    dated: list[tuple[date, dict, list[str]]] = []
     undated = []
     for index, row in enumerate(rows):
+        names = _host_names(row)
+        # A row about some other site must not count, least of all as the first seen.
+        if not any(name == domain or name.endswith(f".{domain}") for name in names):
+            continue
         serials.add((str(row.get("issuer_name")), str(row.get("serial_number") or index)))
         day = _date(row.get("not_before"))
         if day:
-            dated.append((day, row))
+            dated.append((day, row, names))
         else:
-            undated.append(row)
+            undated.append((row, names))
     dated.sort(key=lambda item: item[0], reverse=True)
-    newest_first = [row for _, row in dated] + undated
+    newest_first = [(row, names) for _, row, names in dated] + undated
 
     hostnames: dict[str, None] = {}  # used as an ordered set
-    for row in newest_first:
-        for value in (row.get("common_name"), row.get("name_value")):
-            if not isinstance(value, str):
-                continue
-            for name in value.lower().split("\n"):
-                name = name.strip()
-                # Skip e-mail addresses and organisation names, which are not hosts.
-                if "." in name and " " not in name and "@" not in name and name != domain:
-                    hostnames[name] = None
+    for _, names in newest_first:
+        hostnames.update(dict.fromkeys(name for name in names if name != domain))
 
-    issuers = (row.get("issuer_name") for row in newest_first)
+    issuers = (row.get("issuer_name") for row, _ in newest_first)
     return CertificateSummary(
         certificate_count=len(serials),
         first_seen_on=dated[-1][0] if dated else None,
@@ -98,6 +95,18 @@ def summarise(rows: list[dict], domain: str) -> CertificateSummary:
         related_hostnames=list(hostnames)[:20],
         related_hostnames_total=len(hostnames),
     )
+
+
+def _host_names(row: dict) -> list[str]:
+    """The host names in a row. E-mail addresses and organisation names are left out."""
+    names = []
+    for value in (row.get("common_name"), row.get("name_value")):
+        if isinstance(value, str):
+            for name in value.lower().split("\n"):
+                name = name.strip()
+                if "." in name and " " not in name and "@" not in name:
+                    names.append(name)
+    return names
 
 
 def _date(value: object) -> date | None:

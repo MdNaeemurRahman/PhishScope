@@ -36,8 +36,8 @@ class DnsLookup:
                 records[record_type] = list(answer)
             except dns.resolver.NXDOMAIN:
                 records[record_type] = []
-                if record_type == "A":
-                    host_exists = False
+                # Nothing exists below a missing domain, so the host is missing too.
+                host_exists = False
             except dns.exception.DNSException:
                 records[record_type] = []
                 failed.append(record_type)

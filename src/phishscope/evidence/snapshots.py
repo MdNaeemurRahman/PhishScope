@@ -5,11 +5,10 @@ A snapshot holds evidence only: never a label, a source or a dataset split.
 
 import os
 import tempfile
-from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 from phishscope.contracts import CertificateInfo, DnsRecords, RegistrationInfo
 from phishscope.evidence.errors import ErrorCode
@@ -32,14 +31,14 @@ class _Strict(BaseModel):
 
 class OkEntry(_Strict):
     status: Literal["ok"] = "ok"
-    fetched_at: datetime
+    fetched_at: AwareDatetime
     elapsed_ms: int
     data: dict[str, Any]  # the fields of the tool's result type, with ages left empty
 
 
 class ErrorEntry(_Strict):
     status: Literal["error"] = "error"
-    fetched_at: datetime
+    fetched_at: AwareDatetime
     elapsed_ms: int
     code: ErrorCode
     message: str
@@ -52,7 +51,7 @@ class Snapshot(_Strict):
     schema_version: Literal[1] = SCHEMA_VERSION
     url_key: str
     url: str
-    collected_at: datetime
+    collected_at: AwareDatetime
     tools: dict[LookupTool, Entry] = Field(default_factory=dict)
 
     @model_validator(mode="after")

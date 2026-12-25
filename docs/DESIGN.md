@@ -106,7 +106,7 @@ def defang_text(text: str) -> str       # defangs URLs and hostnames inside pros
 def refang(text: str) -> str            # undoes hxxp, [.], (.)
 ```
 
-`normalize_url`: only `http` and `https`; at most 2,048 characters; reject whitespace inside the host, control characters, backslashes, empty or single-label hosts, and ports outside 1 to 65535. Lower-case scheme and host, convert the host to A-labels with `idna` (`uts46=True`), drop a default port and a trailing host dot, percent-encode spaces and non-ASCII in path and query, keep path, query and fragment otherwise. Recognise IPv4 written as decimal, hex, octal or short form (`2130706433`, `0x7f.1`) as an IP host. `urlsplit` does not do this.
+`normalize_url`: only `http` and `https`; at most 2,048 characters; reject whitespace inside the host, control characters, backslashes, empty or single-label hosts, and ports outside 1 to 65535. Lower-case scheme and host, convert the host to A-labels with `idna` (`uts46=True`), drop a default port and a trailing host dot, percent-encode spaces and non-ASCII in path and query, turn an empty path into `/`, keep path, query and fragment otherwise. Recognise IPv4 written as decimal, hex, octal or short form (`2130706433`, `0x7f.1`) as an IP host. `urlsplit` does not do this.
 
 Shared hosting: use `publicsuffixlist` offline. The registrable domain uses `only_icann=True`. If the full list (with private suffixes) gives a different result or `None`, the host is on a shared platform (`foo.github.io` gives `github.io` against `foo.github.io`). Add a short constant for path-based hosts that the list misses, such as `sites.google.com` and `docs.google.com`.
 
@@ -140,7 +140,7 @@ def collect_snapshot(url: str, store: SnapshotStore, *, retry_errors: bool = Fal
 
 `inspect_url` needs no network, so every mode computes it and it is not stored.
 
-**Ages** are never stored. The service fills `as_of`, `age_days` and `first_seen_days` on return: from today in `live`, and from the snapshot's `collected_at` in `record` and `replay`.
+**Ages** are never stored. The service fills `as_of`, `age_days` and `first_seen_days` on return: from today in `live`, and from the entry's own `fetched_at` in `record` and `replay`, so a result fetched later by `retry_errors` can never have a negative age.
 
 ### Snapshot file: `<snapshot_dir>/<url_key>.json`
 
@@ -447,7 +447,7 @@ Both: tests run offline. Each `conftest.py` has an automatic fixture that makes 
 3. Each lookup with `httpx2.MockTransport` or a fake resolver: success, timeout, 404, 429, 5xx, redirect refused, oversized body, malformed JSON, missing fields, no RDAP for the TLD, over-long and control-character text.
 4. Only allowed hosts are requested, and no request holds the URL's path or query.
 5. Special-use names and IP hosts are refused with no network call.
-6. Snapshots: record then replay gives equal results; age uses `collected_at` when the clock is a year later; stored errors replay; `retry_errors` keeps `collected_at`; wrong key or version is rejected; no label-like field is accepted.
+6. Snapshots: record then replay gives equal results; age uses the entry's `fetched_at` when the clock is a year later; stored errors replay; `retry_errors` keeps `collected_at`; wrong key or version is rejected; no label-like field is accepted.
 7. Target pinning. MCP in process: four tools with one `url` argument each, results match the contract, `ToolError` text reaches the client.
 8. One stdio round trip that starts `python -m phishscope.mcp_server` in replay mode on `examples/snapshots`.
 

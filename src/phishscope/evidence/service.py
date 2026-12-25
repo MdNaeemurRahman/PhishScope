@@ -109,7 +109,7 @@ class EvidenceService:
             if self.mode == "replay":
                 raise EvidenceError("no_snapshot", "no saved result for this URL and tool")
             snapshot = self._record(tool, url, inspection)
-        return _from_entry(tool, snapshot.tools[tool], snapshot.collected_at)
+        return _from_entry(tool, snapshot.tools[tool])
 
     def _record(self, tool: LookupTool, url: str, inspection: UrlInspection) -> Snapshot:
         """Look up, save the result or the error, and return the updated snapshot."""
@@ -215,10 +215,11 @@ def _refuse_unsuitable(inspection: UrlInspection) -> None:
         raise EvidenceError("not_applicable", "the host is a local or reserved name")
 
 
-def _from_entry(tool: LookupTool, entry: Entry, collected_at: datetime) -> LookupResult:
+def _from_entry(tool: LookupTool, entry: Entry) -> LookupResult:
+    """Replay a saved result. Ages count from when this entry was fetched."""
     if isinstance(entry, ErrorEntry):
         raise EvidenceError(entry.code, entry.message)
-    return _with_ages(RESULT_TYPES[tool].model_validate(entry.data), collected_at)
+    return _with_ages(RESULT_TYPES[tool].model_validate(entry.data), entry.fetched_at)
 
 
 def _with_ages(result: LookupResult, moment: datetime) -> LookupResult:

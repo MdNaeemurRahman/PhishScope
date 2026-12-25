@@ -172,7 +172,9 @@ def test_stored_errors_replay_and_can_be_retried(tmp_path):
     assert fake.calls == ["certificates"]  # "not_found" is an answer, not a passing failure
     assert snapshot.collected_at == COLLECTED
     assert snapshot.tools["lookup_certificates"].fetched_at == clock.moment
-    assert replay.run("lookup_certificates", URL).first_seen_days == 5
+    # Fetched two days after the others, so dated and aged from then.
+    certificates = replay.run("lookup_certificates", URL)
+    assert (certificates.first_seen_days, certificates.as_of) == (7, date(2026, 3, 13))
 
 
 def test_collect_snapshot_normalises_and_rejects_bad_urls(tmp_path):
@@ -329,3 +331,45 @@ def test_only_lookup_services_are_contacted_and_only_with_the_domain():
         assert "secret" not in str(request.headers).lower()
         assert "authorization" not in request.headers
     assert names == ["www.example.com.", "example.com.", "example.com.", "example.com."]
+
+
+@pytest.mark.parametrize(
+    ("target", "asked"),
+    [
+        ("https://example.com", "https://example.com/"),
+        ("https://example.com/", "https://example.com"),
+    ],
+)
+def test_pin_ignores_the_slash_of_an_empty_path(target, asked):
+    pinned = EvidenceService("live", target_url=target, fetchers=Fake().fetchers())
+    assert pinned.run("lookup_dns", asked)
+
+
+def test_a_retried_result_never_has_a_negative_age(tmp_path):
+    fake = Fake()
+    fake.errors = {"registration": "timeout"}
+    clock = Clock(datetime(2026, 2, 1, 9, 0, tzinfo=UTC))
+    store = SnapshotStore(tmp_path)
+    collect_snapshot(URL, store, fetchers=fake.fetchers(), now=clock)
+
+    # The domain (registered 1 March) did not exist yet when the snapshot was started.
+    fake.errors, clock.moment = {}, COLLECTED
+    collect_snapshot(URL, store, retry_errors=True, fetchers=fake.fetchers(), now=clock)
+
+    replay = EvidenceService("replay", tmp_path)
+    registration = replay.run("lookup_domain_registration", URL)
+    assert (registration.age_days, registration.as_of) == (10, date(2026, 3, 11))
+    assert replay.run("lookup_dns", URL).as_of == date(2026, 2, 1)
+
+
+@pytest.mark.parametrize("field", ["collected_at", "fetched_at"])
+def test_snapshot_times_need_a_timezone(tmp_path, field):
+    store = SnapshotStore(tmp_path)
+    collect_snapshot(URL, store, fetchers=Fake().fetchers(), now=Clock())
+    path = tmp_path / f"{url_key(URL)}.json"
+    saved = json.loads(path.read_text())
+    holder = saved if field == "collected_at" else saved["tools"]["lookup_dns"]
+    holder[field] = "2026-03-11T09:00:00"
+    path.write_text(json.dumps(saved))
+    with pytest.raises(ValidationError):
+        store.load(URL)

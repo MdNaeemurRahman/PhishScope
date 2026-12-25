@@ -10,19 +10,38 @@ from phishscope.urls import (
     unicode_host,
 )
 
-# Hosts where anyone can publish a page that the public suffix list does not cover.
-# Subdomains of an entry count too.
+# Hosts where anyone can publish a page, or that forward to an address anyone chose, and
+# that the public suffix list does not cover. Subdomains of an entry count too.
 SHARED_HOSTS = (
+    # Google
     "sites.google.com",
     "docs.google.com",
     "drive.google.com",
+    "script.google.com",
+    "googleusercontent.com",
+    "forms.gle",
+    # Microsoft
     "forms.office.com",
+    "customervoice.microsoft.com",
+    "onedrive.live.com",
+    "1drv.ms",
     "sharepoint.com",
+    # Dropbox
+    "www.dropbox.com",
+    "dl.dropboxusercontent.com",
+    # Short links and redirects
+    "lnkd.in",
+    "aka.ms",
+    "t.me",
 )
+# The exact name only: other subdomains of these are the company's own pages.
+SHARED_EXACT_HOSTS = ("dropbox.com",)
 
 
 def is_shared_hosting(host: str) -> bool:
     """True when the registrable domain belongs to a platform rather than to the page."""
+    if host in SHARED_EXACT_HOSTS:
+        return True
     if any(host == shared or host.endswith(f".{shared}") for shared in SHARED_HOSTS):
         return True
     domain = registrable_domain(host)

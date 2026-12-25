@@ -208,7 +208,8 @@ def test_no_certificates_is_a_result():
 
 
 def test_rows_with_missing_fields():
-    rows = [{}, {"not_before": "bad", "name_value": 5, "issuer_name": None}]
+    name = {"common_name": "example.com"}
+    rows = [name, name | {"not_before": "bad", "name_value": 5, "issuer_name": None}]
     summary = crtsh(httpx2.Response(200, json=rows))("example.com")
     assert summary.certificate_count == 2
     assert summary.first_seen_on is None
@@ -314,7 +315,9 @@ def hostile_fetchers():
     vcard = ["vcard", [["fn", {}, "text", nasty]]]
     answer = {"entities": [{"roles": ["registrar"], "vcardArray": vcard}]}
     rows = [{"name_value": f"{i}{nasty.strip()}.example.com".replace(" ", "")} for i in range(30)]
-    rows.append({"issuer_name": nasty, "not_before": "2026-01-01T00:00:00"})
+    rows.append(
+        {"common_name": "example.com", "issuer_name": nasty, "not_before": "2026-01-01T00:00:00"}
+    )
     records = {"TXT": [f'"{"y" * 250}" "{"y" * 250}"'] + [f'"t{i}\\007"' for i in range(30)]}
     return Fetchers(
         registration=rdap(httpx2.Response(200, json=answer)),
@@ -345,3 +348,31 @@ def test_long_and_control_character_text_is_cleaned():
     for result in (registration_info, records, certificate_info):
         text = json.dumps(result.model_dump(mode="json"), ensure_ascii=False)
         assert "\x1b" not in text and "\u202e" not in text
+
+
+@pytest.mark.parametrize("record_type", ["A", "MX", "NS", "TXT"])
+def test_nxdomain_on_any_record_type_means_no_host(record_type):
+    answers = {"A": dns.exception.Timeout()} | {record_type: dns.resolver.NXDOMAIN()}
+    records = DnsLookup(FakeResolver(answers))("www.example.com", "example.com")
+    assert not records.host_exists
+
+
+def test_rows_about_other_sites_are_skipped():
+    def row(name, day, **extra):
+        return {"name_value": name, "not_before": f"{day}T00:00:00", "issuer_name": name} | extra
+
+    rows = [
+        row("notexample.com", "2001-01-01"),
+        row("example.com.example.net", "2002-01-01"),
+        row("admin@mail.example.com", "2003-01-01", common_name="Example Organisation"),
+        row("other.example.org", "2030-01-01"),
+        row("www.example.com\nshared.example.net", "2024-05-06"),
+        row("*.example.com", "2025-05-06"),
+    ]
+    summary = crtsh(httpx2.Response(200, json=rows))("example.com")
+    assert summary.certificate_count == 2
+    assert summary.first_seen_on == date(2024, 5, 6)
+    assert summary.latest_issuer == "*.example.com"
+    # Another name on a matching certificate is still reported.
+    assert summary.related_hostnames == ["*.example.com", "www.example.com", "shared.example.net"]
+    assert summary.related_hostnames_total == 3

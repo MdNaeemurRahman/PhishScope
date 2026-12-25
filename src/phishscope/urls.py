@@ -77,7 +77,7 @@ def parse_url(raw: str) -> ParsedUrl:
         userinfo=_percent_encode(userinfo),
         host=host,
         port=_port(port_text, scheme),
-        path=_percent_encode(parts.path),
+        path=_percent_encode(parts.path) or "/",
         query=_percent_encode(parts.query),
         fragment=_percent_encode(parts.fragment),
         is_ip=is_ip,
@@ -226,11 +226,22 @@ def _percent_encode(text: str) -> str:
 
 _DEFANGED_SCHEME = re.compile(r"hxxp(?=s?(?::|\[:\]|\[://\]))", re.IGNORECASE)
 _SCHEME_AND_HOST = re.compile(r"\b([a-z][a-z0-9+.-]*)://([^/?#\s]*)", re.IGNORECASE)
-_SCHEME = re.compile(r"\bhttp(s?)://", re.IGNORECASE)
+_WELL_FORMED_START = re.compile(r"(?:https?|ftp)://[^/?#\s]+(?=[/?#]|$)", re.IGNORECASE)
+_SCHEME = re.compile(r"\bhttp(s?):(?=\S)", re.IGNORECASE)
 _ANSI_ESCAPE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?)")
 _DOT = r"[.\u3002\uff0e\uff61]"  # the full stops that browsers treat as "."
-_HOSTNAME = re.compile(rf"(?<![\w-])(?:[\w-]+{_DOT})+(?:xn--[\w-]+|[^\W\d_]{{2,}})(?![\w-])")
-_IPV4_IN_TEXT = re.compile(r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?!\w|\.\d)")
+# A host label is made of ASCII letters, digits, "-" and "_", or of any non-ASCII character
+# that is not a space or a full stop. The two classes must not overlap: if they did, a long
+# run of non-Latin text with no dot would take exponential time to search.
+_ASCII = r"[a-zA-Z0-9_-]"
+_WIDE = r"[^\x00-\x7f\s\u3002\uff0e\uff61]"
+_HOSTNAME = re.compile(
+    # Start only at the beginning of a dotted name, which keeps the search linear.
+    rf"(?<!{_ASCII})(?<!{_WIDE})(?<!{_ASCII}{_DOT})(?<!{_WIDE}{_DOT})"
+    rf"(?:(?:{_ASCII}|{_WIDE})+{_DOT})+"
+    rf"(?:xn--{_ASCII}+|(?:[a-zA-Z]|{_WIDE}){{2,}})"
+)
+_IPV4_IN_TEXT = re.compile(r"(?<!\d)(?<!\d\.)(?:\d{1,3}\.){3}\d{1,3}(?!\d|\.\d)")
 
 
 def refang(text: str) -> str:
@@ -245,12 +256,15 @@ def refang(text: str) -> str:
 
 
 def defang_url(raw: str) -> str:
-    """Make a URL unclickable: hxxp and [.] in the host. Works on invalid URLs too."""
-    text = _strip_control(refang(raw))
-    if not _SCHEME_AND_HOST.match(text):
-        # No scheme to go by, so treat everything before the path as the host.
-        host, separator, rest = re.match(r"([^/?#]*)([/?#]?)(.*)", text, re.DOTALL).groups()
-        text = _defang_dots(host) + separator + rest
+    """Make a URL unclickable: hxxp for the scheme and [.] in the host.
+
+    The path of a well-formed URL stays readable. Text that does not start with http://,
+    https:// or ftp:// and a host (a bare host, http:/x, a host with a space in it) has
+    no host we can pick out, so it is defanged throughout, like prose.
+    """
+    text = _strip_control(refang(raw)).strip()
+    if not _WELL_FORMED_START.match(text):
+        return defang_text(text)
     # Every URL, including one inside the query of another.
     return _SCHEME_AND_HOST.sub(_defang_scheme_and_host, text)
 
@@ -258,7 +272,7 @@ def defang_url(raw: str) -> str:
 def defang_text(text: str) -> str:
     """Defang URLs, host names and IPv4 addresses in prose, and strip control characters."""
     text = _strip_control(text)
-    text = _SCHEME.sub(r"hxxp\1://", text)
+    text = _SCHEME.sub(r"hxxp\1:", text)
     text = _HOSTNAME.sub(lambda m: _defang_dots(m.group()), text)
     return _IPV4_IN_TEXT.sub(lambda m: _defang_dots(m.group()), text)
 

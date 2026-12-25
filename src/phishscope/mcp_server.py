@@ -35,7 +35,10 @@ _APPLIES_TO = (
 DESCRIPTIONS: dict[ToolName, str] = {
     "inspect_url": (
         "Parse a URL without any network access: host, registrable domain, subdomain depth,"
-        " punycode, IP host, shared hosting, and resemblance to well-known brands." + _UNTRUSTED
+        " punycode, IP host, shared hosting, and resemblance to well-known brands."
+        " is_official_brand_domain describes who owns the domain, not who wrote the page: when"
+        " is_shared_hosting is true, anyone may have put the content there or chosen where the"
+        " link leads." + _UNTRUSTED
     ),
     "lookup_domain_registration": (
         "Registration date, age in days and registrar of the URL's domain, from RDAP."
@@ -43,9 +46,10 @@ DESCRIPTIONS: dict[ToolName, str] = {
     ),
     "lookup_dns": (
         "DNS records for the URL: A records of the host; MX, NS and TXT records of its domain."
-        " host_exists is false if the host name does not exist; failed_types lists record types"
-        " that could not be fetched. For a page on a shared host, the domain records belong to"
-        " the platform." + _UNTRUSTED
+        " host_exists is false if the name does not exist. failed_types lists record types that"
+        " could not be fetched: when A is one of them and host_exists is true, it is unknown"
+        " whether the host exists. For a page on a shared host, the domain records belong to the"
+        " platform." + _UNTRUSTED
     ),
     "lookup_certificates": (
         "Certificate transparency records for the URL's domain, from crt.sh: certificate count,"

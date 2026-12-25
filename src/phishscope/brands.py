@@ -4,7 +4,7 @@ import unicodedata
 from dataclasses import dataclass
 
 from phishscope.contracts import BrandMatch
-from phishscope.urls import owner_domain, public_suffix, unicode_host
+from phishscope.urls import public_suffix, unicode_host
 
 
 @dataclass(frozen=True)
@@ -18,14 +18,33 @@ class Brand:
         return self.words or (self.name,)
 
 
-def _google_country_domains() -> tuple[str, ...]:
-    endings = "co.uk co.in co.jp com.au com.br ca de es fi fr it nl".split()
-    return tuple(f"google.{ending}" for ending in endings)
+def _country_domains(name: str, endings: str) -> tuple[str, ...]:
+    return tuple(f"{name}.{ending}" for ending in endings.split())
 
 
-def _amazon_country_domains() -> tuple[str, ...]:
-    endings = "co.uk co.jp com.au com.br ca de es fr in it nl".split()
-    return tuple(f"amazon.{ending}" for ending in endings)
+# Country sites. Only endings we are confident the company holds: a wrong entry here would
+# hide an imitation, while a missing one only raises a false alarm.
+_GOOGLE_ENDINGS = """
+    ad ae at be bg ca ch ci cl cm cn cz de dk dz ee es fi fr ge gr hr hu ie iq is it jo kz lk
+    lt lu lv mn nl no pl pt ro rs ru se si sk sn tn
+    co.bw co.cr co.id co.il co.in co.jp co.ke co.kr co.ma co.mz co.nz co.th co.tz co.ug co.uk
+    co.uz co.ve co.za co.zm co.zw
+    com.ar com.au com.bd com.bh com.bo com.br com.co com.cu com.cy com.do com.ec com.eg com.et
+    com.gh com.gt com.hk com.jm com.kh com.kw com.lb com.ly com.mm com.mt com.mx com.my com.ng
+    com.ni com.np com.om com.pa com.pe com.ph com.pk com.pr com.py com.qa com.sa com.sg com.sv
+    com.tr com.tw com.ua com.uy com.vn
+"""
+_AMAZON_ENDINGS = """
+    ae ca cn de eg es fr ie in it nl pl sa se sg
+    co.jp co.uk co.za com.au com.be com.br com.mx com.tr
+"""
+_EBAY_ENDINGS = "at be ca ch de es fr ie in it nl ph pl co.jp co.uk com.au com.hk com.my com.sg"
+_YAHOO_ENDINGS = """
+    ca de dk es fi fr gr ie in it no pl ro se
+    co.id co.in co.jp co.nz co.th co.uk co.za
+    com.ar com.au com.br com.co com.hk com.mx com.my com.ph com.sg com.tw com.vn
+"""
+_DHL_ENDINGS = "at be ca ch de es fr it nl pl se co.in co.jp co.uk com.au com.br"
 
 
 BRANDS: tuple[Brand, ...] = (
@@ -68,7 +87,7 @@ BRANDS: tuple[Brand, ...] = (
             "youtu.be",
             "goo.gl",
             "g.co",
-            *_google_country_domains(),
+            *_country_domains("google", _GOOGLE_ENDINGS),
         ),
         words=("google", "gmail"),
     ),
@@ -82,7 +101,7 @@ BRANDS: tuple[Brand, ...] = (
             "ssl-images-amazon.com",
             "amzn.to",
             "a2z.com",
-            *_amazon_country_domains(),
+            *_country_domains("amazon", _AMAZON_ENDINGS),
         ),
     ),
     Brand(
@@ -100,7 +119,7 @@ BRANDS: tuple[Brand, ...] = (
     Brand("bankofamerica", ("bankofamerica.com", "bofa.com")),
     Brand("citibank", ("citibank.com", "citi.com", "citibankonline.com")),
     Brand("americanexpress", ("americanexpress.com", "aexp-static.com")),
-    Brand("dhl", ("dhl.com", "dhl.de")),
+    Brand("dhl", ("dhl.com", *_country_domains("dhl", _DHL_ENDINGS))),
     Brand("fedex", ("fedex.com",)),
     Brand("usps", ("usps.com",)),
     Brand("coinbase", ("coinbase.com",)),
@@ -111,8 +130,8 @@ BRANDS: tuple[Brand, ...] = (
         ("steampowered.com", "steamcommunity.com"),
         words=("steampowered", "steamcommunity"),
     ),
-    Brand("yahoo", ("yahoo.com", "yahoo.co.jp", "yimg.com")),
-    Brand("ebay", ("ebay.com", "ebay.co.uk", "ebay.de", "ebaystatic.com")),
+    Brand("yahoo", ("yahoo.com", "yimg.com", *_country_domains("yahoo", _YAHOO_ENDINGS))),
+    Brand("ebay", ("ebay.com", "ebaystatic.com", *_country_domains("ebay", _EBAY_ENDINGS))),
     Brand("github", ("github.com", "github.io", "githubusercontent.com")),
     Brand("spotify", ("spotify.com", "scdn.co")),
     Brand("telegram", ("telegram.org", "telegram.me", "t.me")),
@@ -126,7 +145,8 @@ _NO_TYPO_MATCH = frozenset({"chase", "gmail", "icloud"})
 
 # Ordinary words that are one letter away from one of the other names.
 _ORDINARY_WORDS = frozenset(
-    "adobo adore ample appel apples applet apply finance goggle googly goole papal payal".split()
+    """adobo adore ample appel apples applet apply finance goggle googly goole papal payal
+    paypay""".split()
 )
 
 # Characters and pairs that are easy to read as another letter.
@@ -171,7 +191,15 @@ def fold(token: str) -> str:
 
 
 def is_official_domain(host: str) -> bool:
-    return owner_domain(host) in _OFFICIAL_DOMAINS
+    """True if the host is an official domain or a name below one.
+
+    A public suffix that reaches as far as the official domain (x.github.io,
+    x.s3.amazonaws.com) means the name belongs to a user of the platform instead.
+    """
+    suffix_length = len(public_suffix(host) or "")
+    labels = host.split(".")
+    parents = (".".join(labels[start:]) for start in range(len(labels)))
+    return any(name in _OFFICIAL_DOMAINS and len(name) > suffix_length for name in parents)
 
 
 def brand_matches(host: str) -> list[BrandMatch]:
