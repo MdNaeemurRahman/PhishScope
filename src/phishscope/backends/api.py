@@ -79,6 +79,15 @@ class ApiBackend:
             raise StopRun(
                 f"The API rejected the credentials (HTTP {error.status_code}). {BOTH_OPTIONS}"
             ) from None
+        except anthropic.NotFoundError:
+            raise StopRun(
+                "The API did not find the model (HTTP 404). Check PHISHSCOPE_MODEL."
+            ) from None
+        except anthropic.BadRequestError:
+            raise StopRun(
+                "The API rejected the request (HTTP 400). Check PHISHSCOPE_MODEL and "
+                "PHISHSCOPE_EFFORT; the next request would be rejected too."
+            ) from None
         except anthropic.APIError:
             reply.stop, reply.output = "api_error", None
         except anthropic.AnthropicError:
@@ -95,33 +104,45 @@ class ApiBackend:
             reply.model_seconds = time.monotonic() - started
 
     async def _tool_loop(self, request: dict[str, Any], server, reply: BackendReply) -> None:
-        failure = None
-        async with Client(server) as mcp:
-            # An error that left this block would arrive wrapped in an exception group.
-            try:
+        failure, started_up = None, False
+        try:
+            async with Client(server) as mcp:
                 tools = (await mcp.list_tools()).tools
-                runner = self.client.beta.messages.tool_runner(
-                    **request,
-                    max_iterations=MAX_TURNS,
-                    tools=[async_mcp_tool(tool, mcp) for tool in tools],
-                    thread=False,
-                )
-                started, tool_seconds = time.monotonic(), 0.0
+                started_up = True
+                # An error that left this block would arrive wrapped in an exception group.
                 try:
-                    async for message in runner:
-                        _record(reply, message)
-                        # After any other stop reason, a tool call in the reply must not run.
-                        if message.stop_reason == "tool_use":
-                            tools_started = time.monotonic()
-                            results = await runner.generate_tool_call_response()  # cached
-                            tool_seconds += time.monotonic() - tools_started
-                            reply.tool_calls += _tool_records(message, results)
-                finally:
-                    reply.model_seconds = time.monotonic() - started - tool_seconds
-            except Exception as error:
-                failure = error
+                    await self._run_tools(request, mcp, tools, reply)
+                except Exception as error:
+                    failure = error
+        except Exception as error:
+            if started_up:
+                raise
+            raise StopRun(
+                f"The evidence server did not start ({type(error).__name__}). Check the "
+                "installation with `uv sync`."
+            ) from None
         if failure:
             raise failure
+
+    async def _run_tools(self, request, mcp: Client, tools: list, reply: BackendReply) -> None:
+        runner = self.client.beta.messages.tool_runner(
+            **request,
+            max_iterations=MAX_TURNS,
+            tools=[async_mcp_tool(tool, mcp) for tool in tools],
+            thread=False,
+        )
+        started, tool_seconds = time.monotonic(), 0.0
+        try:
+            async for message in runner:
+                _record(reply, message)
+                # After any other stop reason, a tool call in the reply must not run.
+                if message.stop_reason == "tool_use":
+                    tools_started = time.monotonic()
+                    results = await runner.generate_tool_call_response()  # cached
+                    tool_seconds += time.monotonic() - tools_started
+                    reply.tool_calls += _tool_records(message, results)
+        finally:
+            reply.model_seconds = time.monotonic() - started - tool_seconds
 
 
 def _record(reply: BackendReply, message: BetaMessage) -> None:

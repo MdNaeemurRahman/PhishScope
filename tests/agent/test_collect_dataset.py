@@ -258,3 +258,72 @@ def test_snapshot_review_and_status():
     assert "phishing: 2 URLs, 2 reviewed" in shown
     assert "benign: 0 URLs" in shown
     assert "50% with a path" in shown
+
+
+def encoded(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).decode().rstrip("=")
+
+
+ADDRESS = b"someone@victim.example"
+
+
+@pytest.mark.parametrize("prefix", ["x", "xy", "xyz", "wxyz", "session99"])
+def test_base64_with_letters_joined_in_front(prefix):
+    assert script.holds_email(f"http://mail.example/a/{prefix}{encoded(ADDRESS)}")
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        f"http://mail.example/?e={ADDRESS.hex()}",
+        f"http://mail.example/?e={ADDRESS.hex().upper()}",
+        f"http://mail.example/?e=f{ADDRESS.hex()}",
+        "http://mail.example/?u=someone%2540victim.example",
+        "http://mail.example/?u=someone%25252540victim.example",
+        f"http://mail.example/#{base64.b64encode(b'ab?someone@victim.example').decode()}",
+    ],
+    ids=["hex", "upper hex", "hex with a prefix", "twice", "four times", "base64 with a slash"],
+)
+def test_other_ways_of_hiding_an_address(url):
+    assert script.holds_email(url)
+
+
+def test_review_cannot_change_labels_or_members_after_the_split():
+    write_labels(
+        config.DATA_DIR / "labels.csv",
+        [
+            row("http://login-alpha.example/a", "phishing", split="dev"),
+            row("https://bakery.example/", "benign", split="test"),
+        ],
+    )
+    asked = []
+    answers = iter(["f", "d", "y", "a note", "d", "s"])
+
+    def ask(prompt):
+        asked.append(prompt)
+        return next(answers)
+
+    code, shown = run("review", ask=ask)
+
+    assert code == 0
+    assert shown.count("already split") == 3
+    assert "[d]" not in "".join(asked) and "[f]" not in "".join(asked)
+    assert [(r["label"], r["split"], r["reviewed"], r["notes"]) for r in labels()] == [
+        ("phishing", "dev", "yes", "a note"),
+        ("benign", "test", "", ""),
+    ]
+
+
+@pytest.mark.parametrize(
+    "reply",
+    ["<html>busy</html>", "[]", '{"other": 1}', '{"download": 7}', "[" * 200_000],
+    ids=["not JSON", "a list", "no download", "not text", "too deep"],
+)
+def test_a_strange_tranco_reply_is_a_clean_error(reply):
+    web = Web(routes(**{script.TRANCO_LIST: (200, reply)}))
+
+    code, shown = run("candidates", "--accept-openphish-terms", web=web)
+
+    assert code == 2
+    assert "Tranco did not answer" in shown
+    assert labels() == []

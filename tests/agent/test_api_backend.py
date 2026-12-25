@@ -1,9 +1,11 @@
 """The `api` backend against a mocked Claude API and a fake in-process MCP server."""
 
 import json
+import sys
 
 import anthropic
 import pytest
+from mcp import StdioServerParameters
 
 from phishscope.agent import run_check
 from phishscope.backends import StopRun
@@ -223,3 +225,31 @@ async def test_unknown_model_has_no_cost(fake_api, messages, settings):
 
     assert result.cost_usd is None
     assert not result.fallback_ran
+
+
+@pytest.mark.parametrize("version", ["A", "B"])
+@pytest.mark.parametrize(("status", "words"), [(404, "PHISHSCOPE_MODEL"), (400, "rejected")])
+async def test_a_wrong_model_or_request_stops_the_run(
+    fake_api, fake_server, settings, status, words, version
+):
+    with pytest.raises(StopRun, match=words) as stopped:
+        await check(fake_api(status), settings, version, server=fake_server)
+
+    assert "invented" not in str(stopped.value)  # our wording, not the API's
+
+
+@pytest.mark.parametrize(
+    "server",
+    [
+        StdioServerParameters(command=sys.executable, args=["-c", "raise SystemExit(1)"]),
+        StdioServerParameters(command="/no/such/program"),
+    ],
+    ids=["exits at once", "cannot be started"],
+)
+async def test_a_server_that_does_not_start_stops_the_run(fake_api, settings, server):
+    api = fake_api()
+
+    with pytest.raises(StopRun, match="evidence server did not start"):
+        await check(api, settings, server=server)
+
+    assert api.requests == []

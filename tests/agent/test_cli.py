@@ -3,8 +3,10 @@
 import json
 import shutil
 import subprocess
+import sys
 
 import pytest
+from mcp import StdioServerParameters
 
 from phishscope import cli, config
 from phishscope.backends import BackendReply, StopRun
@@ -184,3 +186,34 @@ def test_git_tracks_no_private_data():
     )
 
     assert tracked.stdout == ""
+
+
+def test_a_server_that_does_not_start_exits_4(fake_api, monkeypatch, capsys):
+    broken = StdioServerParameters(command=sys.executable, args=["-c", "raise SystemExit(1)"])
+    monkeypatch.setattr(cli, "server_parameters", lambda url, replay_dir=None: broken)
+    monkeypatch.setattr(cli, "get_backend", lambda config: fake_api().backend)
+
+    assert cli.main(["check", URL]) == 4
+
+    error = capsys.readouterr().err
+    assert "evidence server did not start" in error
+    assert "Traceback" not in error
+
+
+def test_a_wrong_model_name_exits_4_not_0(make_dataset, fake_api, monkeypatch, capsys):
+    make_dataset(config.DATA_DIR, dev=1)
+    monkeypatch.setenv("PHISHSCOPE_MODEL", "claude-invented-9")
+    monkeypatch.setattr(cli, "get_backend", lambda config: fake_api(404).backend)
+
+    assert cli.main(["eval", "run", "--version", "A", "--split", "dev"]) == 4
+
+    assert "PHISHSCOPE_MODEL" in capsys.readouterr().err
+
+
+def test_an_env_file_that_is_not_utf8_exits_2(capsys):
+    config.ENV_FILE.write_bytes(b"PHISHSCOPE_EFFORT=low\n# caf\xe9\n")
+
+    assert cli.main(["check", URL]) == 2
+
+    error = capsys.readouterr().err
+    assert "not UTF-8" in error and "Traceback" not in error

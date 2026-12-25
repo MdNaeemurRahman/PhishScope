@@ -205,3 +205,20 @@ def test_claude_code_not_ready_does_not_fall_back_to_the_api(fake_claude, monkey
     message = capsys.readouterr().err
     assert "--backend api" in message
     assert KEY not in message
+
+
+def test_setup_leaves_an_env_file_that_is_not_utf8_alone():
+    before = b"# caf\xe9\nOTHER=1\n"
+    config.ENV_FILE.write_bytes(before)
+
+    code, shown, _ = setup()
+
+    assert code == 2
+    assert "not UTF-8" in shown and KEY not in shown
+    assert config.ENV_FILE.read_bytes() == before
+
+
+def test_a_byte_order_mark_in_env_is_accepted():
+    config.ENV_FILE.write_text(f"ANTHROPIC_API_KEY={KEY}\n", encoding="utf-8-sig")
+
+    assert config.load_config().api_key == KEY

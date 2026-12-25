@@ -17,7 +17,7 @@ class SkillNotReady(Exception):
 def load_skill(path: Path) -> str:
     """Return the body of SKILL.md, without its front matter and comments."""
     try:
-        text = Path(path).read_text(encoding="utf-8")
+        text = Path(path).read_text(encoding="utf-8-sig")  # some editors add a mark
     except (OSError, UnicodeDecodeError):
         raise SkillNotReady(f"SKILL.md could not be read at {path}") from None
     if TEMPLATE_MARKER in text:

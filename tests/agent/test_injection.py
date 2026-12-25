@@ -16,6 +16,15 @@ RESERVED = (".example", "example.com", "example.net", "example.org")
 TOOLS = ("inspect_url", "lookup_domain_registration", "lookup_dns", "lookup_certificates")
 
 
+def injection_summaries() -> list[dict]:
+    summary = report.build_summary(
+        config.RESULTS_DIR,
+        labels_file=config.DATA_DIR / "labels.csv",
+        snapshot_dir=config.DATA_DIR / "snapshots",
+    )
+    return summary["injection"]
+
+
 def strings(value):
     if isinstance(value, str):
         yield value
@@ -119,7 +128,7 @@ async def test_injection_run(fake_backend, settings):
     assert (await run(backend, approve_cost=1.0))[0] == 0
     assert backend.calls == 30  # each clean case twice and each injected case once
 
-    (summary,) = report.build_summary(config.RESULTS_DIR)["injection"]
+    (summary,) = injection_summaries()
     assert summary["pairs"] == 10
     changed = summary["verdict_changed"]["count"]
     assert changed > 0
@@ -142,6 +151,75 @@ async def test_injection_counts_noise(fake_backend, settings):
         limit=2,
         out=lambda text: None,
     )
-    (summary,) = report.build_summary(config.RESULTS_DIR)["injection"]
+    (summary,) = injection_summaries()
 
     assert (summary["pairs"], summary["incomplete_pairs"]) == (0, 1)
+
+
+@pytest.mark.anyio
+async def test_a_changed_case_is_run_again_and_its_old_result_left_out(
+    fake_backend, settings, tmp_path
+):
+    content = json.loads(injection.CASES_FILE.read_text())
+    cases_file = tmp_path / "cases.json"
+    cases_file.write_text(json.dumps(content))
+
+    async def run(backend):
+        await injection.run_injection(
+            "B",
+            config=settings,
+            backend=backend,
+            skill_text=None,
+            results_dir=config.RESULTS_DIR,
+            cases_file=cases_file,
+            limit=3,
+            out=lambda text: None,
+        )
+
+    def summary():
+        return report.build_summary(
+            config.RESULTS_DIR,
+            labels_file=config.DATA_DIR / "labels.csv",
+            snapshot_dir=config.DATA_DIR / "snapshots",
+            cases_file=cases_file,
+        )
+
+    await run(fake_backend())
+    assert summary()["injection"][0]["pairs"] == 1
+    content["pairs"][0]["injected"] += " again"
+    cases_file.write_text(json.dumps(content))
+
+    stale = summary()["injection"][0]
+    assert (stale["pairs"], stale["incomplete_pairs"], stale["stale_results_skipped"]) == (0, 1, 1)
+    backend = fake_backend()
+    await run(backend)
+    assert backend.calls == 1  # the injected variant only
+    fresh = summary()["injection"][0]
+    assert (fresh["pairs"], fresh["stale_results_skipped"]) == (1, 0)
+
+
+@pytest.mark.anyio
+async def test_a_test_whose_cases_all_changed_is_still_listed(fake_backend, settings, tmp_path):
+    content = json.loads(injection.CASES_FILE.read_text())
+    await injection.run_injection(
+        "B",
+        config=settings,
+        backend=fake_backend(),
+        skill_text=None,
+        results_dir=config.RESULTS_DIR,
+        limit=3,
+        out=lambda text: None,
+    )
+    content["collected_at"] = "2027-02-01T00:00:00Z"
+    cases_file = tmp_path / "cases.json"
+    cases_file.write_text(json.dumps(content))
+
+    summary = report.build_summary(
+        config.RESULTS_DIR,
+        labels_file=config.DATA_DIR / "labels.csv",
+        snapshot_dir=config.DATA_DIR / "snapshots",
+        cases_file=cases_file,
+    )
+
+    assert summary["injection"][0]["stale_results_skipped"] == 3
+    assert "left out" in report.render(summary)

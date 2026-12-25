@@ -12,39 +12,79 @@ from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from statistics import fmean
-from typing import Any
+from typing import Any, get_args
 
 import anthropic
 
 from phishscope.agent import run_check, server_parameters
 from phishscope.backends import Backend, StopRun
 from phishscope.config import Config
+from phishscope.contracts import ToolName
 from phishscope.evals import baseline
 from phishscope.evals.cases import Case, DatasetError, load_cases
-from phishscope.evidence import SnapshotStore
-from phishscope.prompts import system_prompt, user_message
+from phishscope.evidence import EvidenceService, SnapshotStore
+from phishscope.evidence.service import EvidenceError
+from phishscope.mcp_server import DESCRIPTIONS, INSTRUCTIONS
+from phishscope.prompts import BASE, TOOLS, USER_PREFIX, system_prompt, user_message
+from phishscope.urls import defang_text
 from phishscope.verdict import CheckResult, VerdictOutput
 
 PILOT_CASES = 5
 COST_MARGIN = 1.25
+MAX_CONCURRENCY = 4
 EXIT_DONE, EXIT_NEEDS_APPROVAL = 0, 3
+
+
+def _digest(value: Any) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()[:12]
+
+
+def _tool_texts(version: str) -> dict | None:
+    """What a model with tools reads about them. Version A has no tools."""
+    if version == "A":
+        return None
+    return {"instructions": INSTRUCTIONS, "descriptions": DESCRIPTIONS}
 
 
 def config_hash(
     backend: Backend, config: Config, version: str, skill_text: str | None = None
 ) -> str:
     """Identifies everything that shapes an answer, so that unlike results never mix."""
-    payload = {
-        "backend": backend.name,
-        "backend_version": backend.version,
-        "model": config.model,
-        "effort": config.effort,
-        "system": system_prompt(version, skill_text),
-        "user": user_message(""),
-        "schema": anthropic.transform_schema(VerdictOutput),
-        "skill": skill_text if version == "C" else None,
+    return _digest(
+        {
+            "backend": backend.name,
+            "backend_version": backend.version,
+            "model": config.model,
+            "effort": config.effort,
+            "system": system_prompt(version, skill_text),
+            "user": user_message(""),
+            "schema": anthropic.transform_schema(VerdictOutput),
+            "tools": _tool_texts(version),
+            "skill": skill_text if version == "C" else None,
+        }
+    )
+
+
+def prompt_hashes(version: str) -> dict[str, str | None]:
+    """The parts that versions must have in common before they can be compared."""
+    shared = [BASE, USER_PREFIX, anthropic.transform_schema(VerdictOutput)]
+    tools = _tool_texts(version)
+    return {
+        "shared_prompt_hash": _digest(shared),
+        "tools_prompt_hash": None if tools is None else _digest([TOOLS, tools]),
     }
-    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:12]
+
+
+def case_digest(url: str, label: str, snapshot_dir: Path) -> str:
+    """Stands for a label and all the tools would say, so that stale results can be told."""
+    service = EvidenceService("replay", snapshot_dir)
+    shown = {}
+    for tool in get_args(ToolName):
+        try:
+            shown[tool] = service.run(tool, url).model_dump(mode="json")
+        except EvidenceError as error:
+            shown[tool] = f"{error.code}: {error.message}"
+    return _digest({"url": url, "label": label, "tools": shown})
 
 
 def read_records(path: Path) -> list[dict[str, Any]]:
@@ -79,6 +119,7 @@ def result_fields(
         "model": config.model,
         "effort": config.effort,
         "config_hash": digest,
+        **prompt_hashes(version),
         "outcome": result.outcome,
         "cost_usd": result.cost_usd,
         "cost_basis": result.cost_basis,
@@ -141,32 +182,48 @@ async def run_jobs(
     *,
     concurrency: int,
     approve_cost: float | None,
-    unknown_cost: float,
+    pilot_mean: float,
 ) -> tuple[int, float]:
     """Run until the jobs are done or the approved amount is spent.
 
     `run_one` returns the cost of its job. Returns how many jobs ran and what they cost.
-    Raises StopRun, after letting the jobs already running finish.
+    After an error no new job starts; the running ones finish, then StopRun is raised.
     """
-    done, spent, stopped = 0, 0.0, None
-    slots = asyncio.Semaphore(concurrency)
+    waiting, running = list(jobs), set()
+    done, spent, failure = 0, 0.0, None
 
-    async def one(job: Any) -> None:
-        nonlocal done, spent, stopped
-        async with slots:
-            if stopped or (approve_cost is not None and spent >= approve_cost):
-                return
-            try:
-                cost = await run_one(job)
-            except StopRun as error:
-                stopped = error
-                return
-            done += 1
-            spent += unknown_cost if cost is None else cost
+    def affordable() -> bool:
+        if approve_cost is None:
+            return True
+        # A running job has not been paid for yet, so it is counted at the dearer guess.
+        per_job = max(pilot_mean, spent / done if done else 0.0)
+        return spent + len(running) * per_job < approve_cost
 
-    await asyncio.gather(*(one(job) for job in jobs))
-    if stopped:
-        raise stopped
+    try:
+        while True:
+            limit = min(concurrency, MAX_CONCURRENCY)
+            while waiting and not failure and len(running) < limit and affordable():
+                running.add(asyncio.create_task(run_one(waiting.pop(0))))
+            if not running:
+                break
+            finished, running = await asyncio.wait(running, return_when=asyncio.FIRST_COMPLETED)
+            for task in finished:
+                if error := task.exception():
+                    failure = failure or error
+                else:
+                    done += 1
+                    spent += pilot_mean if task.result() is None else task.result()
+    finally:
+        for task in running:
+            task.cancel()
+    if isinstance(failure, StopRun):
+        raise failure
+    if failure:
+        reason = f"{type(failure).__name__}: {defang_text(str(failure))[:200]}"
+        raise StopRun(
+            f"A case failed unexpectedly, so the run was stopped ({reason}). "
+            "Finished cases are saved."
+        ) from failure
     return done, spent
 
 
@@ -177,7 +234,10 @@ def _load(labels_file: Path, split: str, limit: int | None) -> tuple[list[Case],
 
 def _snapshots(cases: list[Case], directory: Path) -> dict:
     store = SnapshotStore(directory)
-    snapshots = {case.case_id: store.load(case.url) for case in cases}
+    try:
+        snapshots = {case.case_id: store.load(case.url) for case in cases}
+    except ValueError:
+        raise DatasetError(f"A snapshot file in {directory} is not valid.") from None
     missing = sum(snapshot is None for snapshot in snapshots.values())
     if missing:
         raise DatasetError(
@@ -225,7 +285,13 @@ async def run_eval(
     snapshots = _snapshots(cases, snapshot_dir)
     digest = config_hash(backend, config, version, skill_text)
     path = results_dir / "raw" / f"{split}-{version}-{backend.name}-{digest}.jsonl"
-    finished = {r["case_id"] for r in read_records(path) if r["outcome"] != "api_error"}
+    digests = {case.case_id: case_digest(case.url, case.label, snapshot_dir) for case in cases}
+    # A result counts only while the label and the evidence are what it was made with.
+    finished = {
+        r["case_id"]
+        for r in read_records(path)
+        if r["outcome"] != "api_error" and r.get("case_digest") == digests.get(r["case_id"])
+    }
     pending = [case for case in cases if case.case_id not in finished]
     if not pending:
         out(f"All {len(cases)} cases are already in {path}.")
@@ -261,6 +327,7 @@ async def run_eval(
                 "label": case.label,
                 "split": split,
                 "split_size": split_size,
+                "case_digest": digests[case.case_id],
                 "lookup_ms": _lookup_ms(snapshots[case.case_id], used),
                 **result_fields(result, version=version, config=config, digest=digest),
             },
@@ -274,7 +341,7 @@ async def run_eval(
         run_one,
         concurrency=concurrency,
         approve_cost=approve_cost,
-        unknown_cost=fmean(known) if known else 0.0,
+        pilot_mean=fmean(known) if known else 0.0,
     )
     basis = "API price" if backend.name == "api" else "API-equivalent estimate"
     out(f"Ran {done} of {len(pending)} cases for ${spent:.4f} ({basis}). Results: {path}")
@@ -310,6 +377,7 @@ def run_rule(
                 "label": case.label,
                 "split": split,
                 "split_size": split_size,
+                "case_digest": case_digest(case.url, case.label, snapshot_dir),
                 "version": "rule",
                 "backend": "local",
                 "config_hash": digest,

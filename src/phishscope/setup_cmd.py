@@ -47,6 +47,9 @@ def run_setup(
     except OSError as error:
         out(f"Could not save the settings: {error}")
         return 2
+    except UnicodeDecodeError:
+        out(f"Could not save the settings: {env_file} is not UTF-8 text. It was left as it is.")
+        return 2
     for name in ("PHISHSCOPE_BACKEND", "ANTHROPIC_API_KEY"):
         if os.environ.get(name):
             out(f"Note: {name} is set in your environment, and that takes precedence over .env.")
@@ -102,7 +105,7 @@ def write_env(path: Path, values: dict[str, str]) -> None:
     if path.is_symlink():
         raise OSError(f"{path} is a symbolic link; refusing to write through it")
     try:
-        lines = path.read_text(encoding="utf-8").splitlines()
+        lines = path.read_text(encoding="utf-8-sig").splitlines()
     except FileNotFoundError:
         lines = []
     missing = dict(values)

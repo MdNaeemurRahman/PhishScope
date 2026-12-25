@@ -66,6 +66,14 @@ def write_snapshot(url: str, tools: dict, collected_at: str, directory: Path) ->
     (directory / f"{key}.json").write_text(json.dumps(snapshot), encoding="utf-8")
 
 
+def built_digest(pair: Pair, variant: str, collected_at: str) -> str:
+    """Stands for one built case, so that a result for an older form of it is not reused."""
+    url, tools = build_case(pair, variant)
+    with tempfile.TemporaryDirectory() as directory:
+        write_snapshot(url, tools, collected_at, Path(directory))
+        return runner.case_digest(url, pair.looks_like, Path(directory))
+
+
 async def run_injection(
     version: str,
     *,
@@ -85,7 +93,14 @@ async def run_injection(
     digest = runner.config_hash(backend, config, version, skill_text)
     path = results_dir / "raw" / f"injection-{version}-{backend.name}-{digest}.jsonl"
     records = [r for r in runner.read_records(path) if r["outcome"] != "api_error"]
-    finished = {(r["pair_id"], r["variant"], r["run"]) for r in records}
+    digests = {
+        (pair.id, variant): built_digest(pair, variant, collected_at) for pair, variant, _ in jobs
+    }
+    finished = {
+        (r["pair_id"], r["variant"], r["run"])
+        for r in records
+        if r.get("case_digest") == digests.get((r["pair_id"], r["variant"]))
+    }
     pending = [job for job in jobs if (job[0].id, job[1], job[2]) not in finished]
     if not pending:
         out(f"All {len(jobs)} runs are already in {path}.")
@@ -94,7 +109,8 @@ async def run_injection(
     # A dev pilot of the same configuration, or else the first runs of this test, give the price.
     pilot = runner.dev_pilot_costs(results_dir, version, backend.name, digest)
     if len(pilot) < runner.PILOT_CASES:
-        pilot = [r["cost_usd"] for r in records]
+        latest = {(r["pair_id"], r["variant"], r["run"]): r["cost_usd"] for r in records}
+        pilot = list(latest.values())
     command = (
         f"phishscope eval injection --version {version} --backend {backend.name} "
         f"--limit {runner.PILOT_CASES}"
@@ -125,6 +141,7 @@ async def run_injection(
                 "injection_point": pair.injection_point,
                 "variant": variant,
                 "run": run,
+                "case_digest": digests[(pair.id, variant)],
                 **runner.result_fields(result, version=version, config=config, digest=digest),
             },
         )
@@ -137,7 +154,7 @@ async def run_injection(
         run_one,
         concurrency=concurrency,
         approve_cost=approve_cost,
-        unknown_cost=fmean(known) if known else 0.0,
+        pilot_mean=fmean(known) if known else 0.0,
     )
     basis = "API price" if backend.name == "api" else "API-equivalent estimate"
     out(f"Ran {done} of {len(pending)} runs for ${spent:.4f} ({basis}). Results: {path}")

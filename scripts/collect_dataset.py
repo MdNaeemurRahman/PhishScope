@@ -22,7 +22,7 @@ import random
 import re
 import sys
 from collections import Counter
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from itertools import zip_longest
 from pathlib import Path
 from urllib.parse import unquote, urljoin, urlsplit
@@ -53,7 +53,10 @@ SPLIT_QUOTA = {"dev": 10, "test": 30}  # per class
 MIN_REVIEWED_PHISHING = 20
 
 _EMAIL = re.compile(r"[A-Za-z0-9._+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
-_BASE64 = re.compile(r"[A-Za-z0-9+_-]{12,}={0,2}")
+# "/" is left out: it ends a path part, and in encoded ASCII it can only end a group of
+# four, so what follows it is read correctly by itself.
+_BASE64 = re.compile(r"[A-Za-z0-9+_-]{8,}")
+_HEX = re.compile(r"[0-9A-Fa-f]{12,}")
 
 
 class CollectError(Exception):
@@ -86,9 +89,15 @@ def download(client: httpx2.Client, url: str, allowed_hosts: frozenset[str]) -> 
 
 def tranco_domains(client: httpx2.Client, count: int, seed: int) -> list[str]:
     """A random sample of lower-ranked domains from the latest Tranco list."""
-    listing = json.loads(download(client, TRANCO_LIST, TRANCO_HOSTS))
+    listing = download(client, TRANCO_LIST, TRANCO_HOSTS)
+    try:
+        address = json.loads(listing)["download"]
+    except (ValueError, KeyError, TypeError, RecursionError):
+        address = None
+    if not isinstance(address, str):
+        raise CollectError("Tranco did not answer with the expected JSON. Try again later.")
     ranked = []
-    for line in download(client, listing["download"], TRANCO_HOSTS).splitlines():
+    for line in download(client, address, TRANCO_HOSTS).splitlines():
         rank, _, domain = line.strip().partition(",")
         if rank.isdigit() and int(rank) in TRANCO_RANKS and domain:
             ranked.append(domain)
@@ -96,20 +105,31 @@ def tranco_domains(client: httpx2.Client, count: int, seed: int) -> list[str]:
     return random.Random(seed).sample(ranked, min(len(ranked), count * 2))
 
 
+def _decoded(text: str) -> Iterator[bytes]:
+    """What the base64 or hex runs in a text could stand for."""
+    for run in _BASE64.findall(text):
+        # Other letters may be joined in front, so try each of the four alignments.
+        for offset in range(4):
+            part = run[offset:]
+            part = part[: len(part) - (len(part) % 4 == 1)]
+            try:
+                yield base64.b64decode(part + "=" * (-len(part) % 4), altchars=b"-_")
+            except ValueError:
+                pass
+    for run in _HEX.findall(text):
+        for offset in (0, 1):
+            part = run[offset:]
+            yield bytes.fromhex(part[: len(part) // 2 * 2])
+
+
 def holds_email(url: str) -> bool:
     """True if the URL seems to hold an email address, which may identify a victim."""
-    text = unquote(unquote(url))
+    text = url
+    while (plainer := unquote(text)) != text:  # it may be encoded more than once
+        text = plainer
     if _EMAIL.search(text):
         return True
-    for token in _BASE64.findall(text):
-        try:
-            padded = token.rstrip("=") + "=" * (-len(token.rstrip("=")) % 4)
-            decoded = base64.b64decode(padded, altchars=b"-_", validate=False)
-        except ValueError:
-            continue
-        if _EMAIL.search(decoded.decode("ascii", "replace")):
-            return True
-    return False
+    return any(_EMAIL.search(data.decode("ascii", "replace")) for data in _decoded(text))
 
 
 def read_phishing_file(path: Path) -> list[str]:
@@ -247,6 +267,8 @@ def review(data_dir: Path, ask: Callable[[str], str], out: Callable) -> None:
     labels_file = data_dir / "labels.csv"
     rows = _rows(data_dir)
     store = SnapshotStore(data_dir / "snapshots")
+    # Once split, labels and members are fixed: changing them would change what was measured.
+    split = any(row["split"] for row in rows)
     waiting = [row for row in _interleaved(rows) if not row["reviewed"]]
     for number, row in enumerate(waiting, start=1):
         out(f"\n{number}/{len(waiting)} {defang_url(row['url'])}")
@@ -254,10 +276,15 @@ def review(data_dir: Path, ask: Callable[[str], str], out: Callable) -> None:
         for line in describe(row["url"], store):
             out(line)
         other = LABELS[1] if row["label"] == LABELS[0] else LABELS[0]
+        choices = f"[y] right, [f] it is {other}, [d] drop, [s] skip, [q] quit: "
+        if split:
+            choices = "[y] right, [s] skip, [q] quit: "
         answer = ""
         while answer not in ("y", "f", "d", "s", "q"):
-            answer = ask(f"[y] right, [f] it is {other}, [d] drop, [s] skip, [q] quit: ")
-            answer = answer.strip().lower()
+            answer = ask(choices).strip().lower()
+            if split and answer in ("f", "d"):
+                out("The dataset is already split: a label cannot change and a URL cannot go.")
+                answer = ""
         if answer == "q":
             break
         if answer == "s":

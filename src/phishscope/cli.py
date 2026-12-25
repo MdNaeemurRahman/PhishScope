@@ -1,7 +1,8 @@
 """The `phishscope` command: setup, check and eval.
 
 Exit codes: 0 done, 1 no verdict, 2 bad input or SKILL.md not ready, 3 cost approval
-needed, 4 backend not ready. Every URL and host name printed is defanged.
+needed, 4 backend not ready or the run had to stop (for example a rejected key or model,
+or an evidence server that did not start). Every URL and host name printed is defanged.
 """
 
 import argparse
@@ -17,7 +18,7 @@ from phishscope.backends import BackendNotReady, StopRun, get_backend
 from phishscope.evals.cases import SPLITS, DatasetError, load_cases
 from phishscope.evals.injection import run_injection
 from phishscope.evals.report import write_report
-from phishscope.evals.runner import run_eval, run_rule
+from phishscope.evals.runner import MAX_CONCURRENCY, run_eval, run_rule
 from phishscope.setup_cmd import run_setup
 from phishscope.skill import SkillNotReady, load_skill
 from phishscope.urls import InvalidUrl, defang_text, defang_url, normalize_url
@@ -53,6 +54,13 @@ def _positive(text: str) -> int:
     return value
 
 
+def _concurrency(text: str) -> int:
+    value = _positive(text)
+    if value > MAX_CONCURRENCY:
+        raise argparse.ArgumentTypeError(f"must be at most {MAX_CONCURRENCY}")
+    return value
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = _Parser(
         prog="phishscope",
@@ -83,10 +91,22 @@ def _parser() -> argparse.ArgumentParser:
     for paid in (run, injection):
         paid.add_argument("--backend", choices=settings.BACKENDS)
         paid.add_argument("--limit", type=_positive, metavar="N")
-        paid.add_argument("--concurrency", type=_positive, default=1, metavar="N")
+        paid.add_argument(
+            "--concurrency",
+            type=_concurrency,
+            default=1,
+            metavar="N",
+            help=f"cases at once, at most {MAX_CONCURRENCY}",
+        )
         paid.add_argument("--approve-cost", type=float, metavar="USD")
     report = steps.add_parser("report", help="write results/summary.md and summary.json")
-    report.set_defaults(handler=lambda args: write_report(settings.RESULTS_DIR))
+    report.set_defaults(
+        handler=lambda args: write_report(
+            settings.RESULTS_DIR,
+            labels_file=settings.DATA_DIR / "labels.csv",
+            snapshot_dir=settings.DATA_DIR / "snapshots",
+        )
+    )
     return parser
 
 

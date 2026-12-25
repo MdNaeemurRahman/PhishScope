@@ -102,3 +102,10 @@ def test_version_c_stops_before_any_backend(tmp_path, monkeypatch, capsys, argum
 
     assert cli.main(arguments) == 2
     assert "template" in capsys.readouterr().err
+
+
+def test_a_byte_order_mark_does_not_hide_the_front_matter(tmp_path):
+    path = tmp_path / "SKILL.md"
+    path.write_text(f"{FRONT}{HEADINGS}{FILLER}\n", encoding="utf-8-sig")
+
+    assert load_skill(path).startswith(f"## {QUESTIONS[0]}")

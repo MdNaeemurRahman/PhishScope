@@ -46,9 +46,11 @@ class Config:
 def read_env_file(path: Path) -> dict[str, str]:
     """Read our own settings from a .env file. Every other line is ignored."""
     try:
-        text = path.read_text(encoding="utf-8")
+        text = path.read_text(encoding="utf-8-sig")
     except FileNotFoundError:
         return {}
+    except UnicodeDecodeError:
+        raise ConfigError(f"{path} is not UTF-8 text. Save it as UTF-8.") from None
     values = {}
     for line in text.splitlines():
         name, separator, value = line.strip().removeprefix("export ").partition("=")

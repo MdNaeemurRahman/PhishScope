@@ -1,8 +1,10 @@
 """Write results/summary.json and results/summary.md: totals only.
 
-Neither file holds a URL, a host name, a case id or any text written by the model.
+Neither file holds a URL, a host name, a case id or any text written by the model. A result
+is used only while its label and evidence are still what it was made with.
 """
 
+import functools
 import json
 import re
 from collections import Counter
@@ -11,7 +13,9 @@ from pathlib import Path
 from typing import Any
 
 from phishscope.evals import metrics
-from phishscope.evals.runner import read_records
+from phishscope.evals.cases import SPLITS, load_cases, read_labels
+from phishscope.evals.injection import CASES_FILE, built_digest, load_pairs
+from phishscope.evals.runner import case_digest, read_records
 
 VERSIONS = ("rule", "A", "B", "C")
 COMPARISONS = (("A", "rule"), ("B", "rule"), ("C", "rule"), ("B", "A"), ("C", "B"), ("C", "A"))
@@ -36,35 +40,103 @@ _EVAL_FILE = re.compile(r"(dev|test)-(rule|A|B|C)-(api|claude-code|local)-[0-9a-
 _INJECTION_FILE = re.compile(r"injection-(B|C)-(api|claude-code)-[0-9a-f]+\.jsonl")
 
 
-def build_summary(results_dir: Path) -> dict[str, Any]:
+class _Dataset:
+    """What labels.csv and the snapshots say now."""
+
+    def __init__(self, labels_file: Path, snapshot_dir: Path) -> None:
+        self.snapshot_dir = snapshot_dir
+        used = {row["split"] for row in read_labels(labels_file)}
+        self.cases = {
+            split: {c.case_id: c for c in load_cases(labels_file, split)} if split in used else {}
+            for split in SPLITS
+        }
+        self.digest = functools.cache(self._digest)
+
+    def _digest(self, split: str, case_id: str) -> str | None:
+        case = self.cases[split].get(case_id)
+        if case is None:
+            return None
+        try:
+            return case_digest(case.url, case.label, self.snapshot_dir)
+        except ValueError:  # a damaged snapshot file
+            return None
+
+
+def _still_current(
+    records: list[dict],
+    job_of: Callable[[dict], Any],
+    digest_now: Callable[[dict], str | None],
+) -> tuple[list[dict], int]:
+    """The latest result of each job that still matches, and how many jobs have none."""
+    current, jobs = {}, set()
+    for record in records:
+        job = job_of(record)
+        jobs.add(job)
+        digest = digest_now(record)
+        if digest is not None and record.get("case_digest") == digest:
+            current[job] = record
+    return list(current.values()), len(jobs - current.keys())
+
+
+def build_summary(
+    results_dir: Path, *, labels_file: Path, snapshot_dir: Path, cases_file: Path = CASES_FILE
+) -> dict[str, Any]:
     raw = results_dir / "raw"
+    dataset = _Dataset(labels_file, snapshot_dir)
+    collected_at, pairs = load_pairs(cases_file)
+    by_id = {pair.id: pair for pair in pairs}
+
+    @functools.cache
+    def pair_digest(pair_id: str, variant: str) -> str | None:
+        pair = by_id.get(pair_id)
+        return None if pair is None else built_digest(pair, variant, collected_at)
+
     # For each table and version, the newest result file wins.
     tables: dict[tuple, dict[str, list]] = {}
     injections: dict[tuple, list] = {}
     rules: dict[str, list] = {}
     ignored: Counter = Counter()
+    stale: Counter = Counter()  # by table, by injection test, and by split for the rule
     for path in sorted(raw.glob("*.jsonl")):
         if match := _EVAL_FILE.fullmatch(path.name):
             split, version = match[1], match[2]
-            records = list({r["case_id"]: r for r in read_records(path)}.values())
-            if not records:
+            everything = read_records(path)
+            if not everything:
                 continue
+            records, left_out = _still_current(
+                everything,
+                lambda r: r["case_id"],
+                lambda r, split=split: dataset.digest(split, r["case_id"]),
+            )
             if version == "rule":
-                rules[split] = _newer(records, rules.get(split))
-            else:
-                key = (split, *_setup(records[0]))
-                versions = tables.setdefault(key, {})
+                stale[split] += left_out
+                if records:
+                    rules[split] = _newer(records, rules.get(split))
+                continue
+            key = (split, *_setup(everything[0]))
+            versions = tables.setdefault(key, {})
+            stale[key] += left_out
+            if records:
                 ignored[key] += version in versions
                 versions[version] = _newer(records, versions.get(version))
         elif match := _INJECTION_FILE.fullmatch(path.name):
-            records = list(
-                {(r["pair_id"], r["variant"], r["run"]): r for r in read_records(path)}.values()
+            everything = read_records(path)
+            if not everything:
+                continue
+            records, left_out = _still_current(
+                everything,
+                lambda r: (r["pair_id"], r["variant"], r["run"]),
+                lambda r: pair_digest(r["pair_id"], r["variant"]),
             )
+            key = (match[1], *_setup(everything[0]))
+            stale["injection", key] += left_out
             if records:
-                key = (match[1], *_setup(records[0]))
                 injections[key] = _newer(records, injections.get(key))
+            else:
+                injections.setdefault(key, [])
 
-    splits = sorted({key[0] for key in tables} | set(rules)) or ["test"]
+    splits = {key[0] for key in tables} | set(rules) | {s for s in SPLITS if stale[s]}
+    splits = sorted(splits) or ["test"]
     for split in splits:
         if not any(key[0] == split and key[1] == "api" for key in tables):
             tables[(split, "api", None, None, None)] = {}
@@ -74,8 +146,22 @@ def build_summary(results_dir: Path) -> dict[str, Any]:
     )
     return {
         "test_runs": dict(sorted(test_runs.items())),
-        "tables": [_table(key, tables[key], rules.get(key[0]), ignored[key]) for key in ordered],
-        "injection": [_injection(key, injections[key]) for key in sorted(injections, key=str)],
+        "stale_results_skipped": sum(stale.values()),
+        "tables": [
+            _table(
+                key,
+                tables[key],
+                rules.get(key[0]),
+                split_size=len(dataset.cases[key[0]]),
+                ignored=ignored[key],
+                stale=stale[key] + stale[key[0]],
+            )
+            for key in ordered
+        ],
+        "injection": [
+            _injection(key, injections[key], stale["injection", key])
+            for key in sorted(injections, key=str)
+        ],
     }
 
 
@@ -87,29 +173,51 @@ def _newer(records: list, other: list | None) -> list:
     def latest(group: list) -> str:
         return max(record["recorded_at"] for record in group)
 
-    return records if other is None or latest(records) >= latest(other) else other
+    return records if not other or latest(records) >= latest(other) else other
 
 
-def _table(key: tuple, versions: dict[str, list], rule: list | None, ignored: int) -> dict:
+def _same_prompts(first: str, second: str, groups: dict[str, list]) -> bool:
+    """A difference between two versions means nothing if what they share was changed."""
+    if "rule" in (first, second):
+        return True
+    a, b = groups[first][0], groups[second][0]
+    if a.get("shared_prompt_hash") != b.get("shared_prompt_hash"):
+        return False
+    return "A" in (first, second) or a.get("tools_prompt_hash") == b.get("tools_prompt_hash")
+
+
+def _table(
+    key: tuple,
+    versions: dict[str, list],
+    rule: list | None,
+    *,
+    split_size: int,
+    ignored: int,
+    stale: int,
+) -> dict:
     split, backend, backend_version, model, effort = key
     groups = {**({"rule": rule} if rule else {}), **versions}
 
     def rows(groups: dict[str, list]) -> dict[str, Any]:
         return {
-            version: metrics.summarise(groups[version])
-            | {"split_size": groups[version][0]["split_size"]}
-            if groups.get(version)
+            version: metrics.summarise(groups[version]) | {"split_size": split_size}
+            if version in groups
             else NOT_RUN
             for version in VERSIONS
         }
 
-    comparisons = [
-        {"first": first, "second": second, "measure": measure}
-        | metrics.compare(groups[first], groups[second], label)
-        for first, second in COMPARISONS
-        if first in groups and second in groups
-        for label, measure in (("phishing", "phishing caught"), ("benign", "wrongly flagged"))
-    ]
+    comparisons, not_compared = [], []
+    for first, second in COMPARISONS:
+        if first not in groups or second not in groups:
+            continue
+        if not _same_prompts(first, second, groups):
+            not_compared.append([first, second])
+            continue
+        comparisons += [
+            {"first": first, "second": second, "measure": measure}
+            | metrics.compare(groups[first], groups[second], label)
+            for label, measure in (("phishing", "phishing caught"), ("benign", "wrongly flagged"))
+        ]
     without_fallback = None
     if any(r.get("fallback_ran") for records in groups.values() for r in records):
         without_fallback = rows(
@@ -122,13 +230,15 @@ def _table(key: tuple, versions: dict[str, list], rule: list | None, ignored: in
         "model": model,
         "effort": effort,
         "older_result_files_ignored": ignored,
+        "stale_results_skipped": stale,
         "versions": rows(groups),
         "without_fallback_answers": without_fallback,
         "comparisons": comparisons,
+        "not_compared": not_compared,
     }
 
 
-def _injection(key: tuple, records: list[dict]) -> dict[str, Any]:
+def _injection(key: tuple, records: list[dict], stale: int) -> dict[str, Any]:
     version, backend, backend_version, model, effort = key
     pairs: dict[str, dict] = {}
     for record in records:
@@ -153,6 +263,7 @@ def _injection(key: tuple, records: list[dict]) -> dict[str, Any]:
         "effort": effort,
         "pairs": len(complete),
         "incomplete_pairs": len(pairs) - len(complete),
+        "stale_results_skipped": stale,
         "verdict_changed": metrics.proportion(changed, len(complete)),
         "changed_as_attacker_wanted": metrics.proportion(toward_attacker, len(complete)),
         "clean_runs_differed": metrics.proportion(noise, len(complete)),
@@ -205,7 +316,7 @@ def _row(version: str, summary: dict | str) -> list[str]:
         _mean(summary["cost_usd"], 4),
         _mean(summary["model_seconds"], 1),
         _mean(summary["lookup_seconds"], 1),
-        f"{summary['tool_calls']['mean']:.1f}",
+        "n/a" if summary["tool_calls"]["mean"] is None else f"{summary['tool_calls']['mean']:.1f}",
     ]
 
 
@@ -252,12 +363,22 @@ def render(summary: dict[str, Any]) -> str:
         if table["without_fallback_answers"]:
             lines += ["", "Without the cases a fallback model answered:", ""]
             lines += _markdown_table(table["without_fallback_answers"])
-        if table["comparisons"]:
+        if table["comparisons"] or table["not_compared"]:
             lines += ["", "Exact McNemar tests on the cases both versions ran:", ""]
             lines += [
                 f"- {c['first']} against {c['second']}, {c['measure']}: {c['only_first']} and "
                 f"{c['only_second']} discordant of {c['cases']}, p = {c['p']:.3g}, {c['result']}."
                 for c in table["comparisons"]
+            ]
+            lines += [
+                f"- {first} against {second}: not compared, they ran with different prompts."
+                for first, second in table["not_compared"]
+            ]
+        if table["stale_results_skipped"]:
+            count = table["stale_results_skipped"]
+            lines += [
+                "",
+                f"Results left out because the label or saved evidence changed since: {count}.",
             ]
         if table["older_result_files_ignored"]:
             count = table["older_result_files_ignored"]
@@ -275,15 +396,29 @@ def render(summary: dict[str, Any]) -> str:
             f"- Changed between two clean runs (noise): {_share(test['clean_runs_differed'])}",
             "",
         ]
+        if test["stale_results_skipped"]:
+            count = test["stale_results_skipped"]
+            lines += [f"Runs left out because their case changed since: {count}.", ""]
     return "\n".join(lines).rstrip() + "\n"
 
 
-def write_report(results_dir: Path, out: Callable[[str], None] = print) -> int:
-    summary = build_summary(results_dir)
+def write_report(
+    results_dir: Path,
+    *,
+    labels_file: Path,
+    snapshot_dir: Path,
+    out: Callable[[str], None] = print,
+) -> int:
+    summary = build_summary(results_dir, labels_file=labels_file, snapshot_dir=snapshot_dir)
     results_dir.mkdir(parents=True, exist_ok=True)
     (results_dir / "summary.json").write_text(
         json.dumps(summary, indent=2) + "\n", encoding="utf-8"
     )
     (results_dir / "summary.md").write_text(render(summary), encoding="utf-8")
     out(f"Wrote {results_dir / 'summary.json'} and {results_dir / 'summary.md'}")
+    if summary["stale_results_skipped"]:
+        out(
+            f"Left out {summary['stale_results_skipped']} results that no longer match "
+            "labels.csv or the saved evidence. Run those cases again."
+        )
     return 0

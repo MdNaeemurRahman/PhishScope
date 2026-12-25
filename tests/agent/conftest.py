@@ -319,6 +319,17 @@ def make_dataset():
     return build
 
 
+@pytest.fixture
+def change_snapshot():
+    """Give one case other evidence, as a new collection would."""
+
+    def change(data_dir: Path, url: str) -> None:
+        tools = snapshot_tools("changed.example", "changed.example", "2001-01-01")
+        write_snapshot(url, tools, COLLECTED_AT, data_dir / "snapshots")
+
+    return change
+
+
 # --- a fake `claude` executable ------------------------------------------------------------
 
 
