@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "url_key": "eb5965152731c3d5345429a237ed7d0a",
+  "url": "https://www.example.org/opening-hours",
+  "collected_at": "2026-12-20T09:00:00Z",
+  "tools": {
+    "lookup_domain_registration": {
+      "status": "ok",
+      "fetched_at": "2026-12-20T09:00:00Z",
+      "elapsed_ms": 0,
+      "data": {
+        "queried_domain": "example.org",
+        "applies_to": "site",
+        "registered_on": "2011-03-02",
+        "age_days": null,
+        "registrar": "Invented Registrar (demo data)",
+        "as_of": null
+      }
+    },
+    "lookup_dns": {
+      "status": "ok",
+      "fetched_at": "2026-12-20T09:00:00Z",
+      "elapsed_ms": 0,
+      "data": {
+        "queried_host": "www.example.org",
+        "queried_domain": "example.org",
+        "host_exists": true,
+        "a": [
+          "198.51.100.20"
+        ],
+        "mx": [
+          "mail.example.org"
+        ],
+        "ns": [
+          "ns1.example.net",
+          "ns2.example.net"
+        ],
+        "txt": [
+          "v=spf1 mx -all"
+        ],
+        "failed_types": [],
+        "as_of": null
+      }
+    },
+    "lookup_certificates": {
+      "status": "ok",
+      "fetched_at": "2026-12-20T09:00:00Z",
+      "elapsed_ms": 0,
+      "data": {
+        "queried_domain": "example.org",
+        "applies_to": "site",
+        "certificate_count": 38,
+        "first_seen_on": "2016-05-11",
+        "first_seen_days": null,
+        "latest_issuer": "O=Invented CA (demo data), CN=Demo OV CA",
+        "related_hostnames": [
+          "www.example.org",
+          "mail.example.org"
+        ],
+        "related_hostnames_total": 2,
+        "as_of": null
+      }
+    }
+  }
+}
