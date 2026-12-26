@@ -183,7 +183,7 @@ More than five paid cases need a finished pilot and an approved amount, and the 
 
 These are early findings from trying it by hand. The evaluation has not been run, so none of them is an accuracy figure.
 
-- **Wrong evidence is worse than missing evidence.** I checked a suspicious look-alike login address, `g2glogin[.]pro`, and the DNS tool said the host did not exist. It did exist: the resolver on my network was filtering it, and the agent had no way to know. Lookups now go to resolvers that do not filter.
+- **Wrong evidence is worse than missing evidence.** I checked a suspicious look-alike login address, `g2glogin[.]pro`, and the DNS tool said the host did not exist. It did exist: the resolver I was using hid it, most likely as a security filter, and the agent had no way to know. Lookups now go to resolvers that do not filter.
 - **A verdict can rest on the model's memory.** After the fix the same address was judged `phishing` with medium confidence. The key reason, that it imitates a gaming marketplace, came from Claude's general knowledge because that brand is not on my short list. The report marks it `[no tool]`. I have not confirmed the verdict.
 - **Offline tests did not show everything.** They all passed while the registration lookup for a real Finnish `.fi` site failed, until PhishScope asked for the data in the right format.
 - **Free public sources are patchy.** On 12 well-known legitimate sites:
