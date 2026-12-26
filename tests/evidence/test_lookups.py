@@ -10,7 +10,7 @@ import httpx2
 import pytest
 
 from phishscope.contracts import CertificateInfo, DnsRecords, RegistrationInfo
-from phishscope.evidence import certificates, registration
+from phishscope.evidence import certificates, dns_records, registration
 from phishscope.evidence.certificates import CrtShLookup
 from phishscope.evidence.dns_records import DnsLookup
 from phishscope.evidence.errors import EvidenceError
@@ -201,7 +201,8 @@ def test_certificates_success():
 
 
 def test_no_certificates_is_a_result():
-    summary = crtsh(httpx2.Response(200, json=[]))("example.com")
+    empty = httpx2.Response(200, json=[])
+    summary = crtsh(empty, empty)("example.com")
     assert summary.certificate_count == 0
     assert summary.first_seen_on is None
     assert summary.latest_issuer is None
@@ -219,16 +220,16 @@ def test_certificates_are_retried_once():
     sleeps = []
     lookup = crtsh(httpx2.Response(502), httpx2.Response(200, json=CERTIFICATES), sleeps=sleeps)
     assert lookup("example.com").certificate_count == 2
-    assert sleeps == [certificates.RETRY_DELAY_SECONDS]
+    assert sleeps == [certificates.RETRY_DELAYS_SECONDS[0]]
 
 
 @pytest.mark.parametrize(
     ("answers", "code"),
     [
-        ([httpx2.Response(404), httpx2.Response(404)], "unavailable"),
-        ([httpx2.Response(429), httpx2.Response(429)], "unavailable"),
-        ([httpx2.Response(502), httpx2.Response(502)], "unavailable"),
-        ([httpx2.Response(301, headers={"Location": "https://x.example/"})] * 2, "unavailable"),
+        ([httpx2.Response(404)] * 3, "unavailable"),
+        ([httpx2.Response(429)] * 3, "unavailable"),
+        ([httpx2.Response(502)] * 3, "unavailable"),
+        ([httpx2.Response(301, headers={"Location": "https://x.example/"})] * 3, "unavailable"),
         ([httpx2.Response(200, content=b"<html>")], "unavailable"),
         ([httpx2.Response(200, json={"not": "a list"})], "unavailable"),
         ([httpx2.Response(200, json=[1, 2])], "unavailable"),
@@ -376,3 +377,58 @@ def test_rows_about_other_sites_are_skipped():
     # Another name on a matching certificate is still reported.
     assert summary.related_hostnames == ["*.example.com", "www.example.com", "shared.example.net"]
     assert summary.related_hostnames_total == 3
+
+
+@pytest.mark.parametrize(
+    ("setting", "expected"),
+    [
+        (None, ["1.1.1.1", "8.8.8.8"]),
+        ("  ", ["1.1.1.1", "8.8.8.8"]),
+        ("9.9.9.9, 192.0.2.53", ["9.9.9.9", "192.0.2.53"]),
+    ],
+)
+def test_dns_resolvers_do_not_depend_on_the_machine(monkeypatch, setting, expected):
+    if setting is None:
+        monkeypatch.delenv(dns_records.SERVERS_VARIABLE, raising=False)
+    else:
+        monkeypatch.setenv(dns_records.SERVERS_VARIABLE, setting)
+    assert dns_records.configured_resolver().nameservers == expected
+
+
+def test_dns_system_resolver_only_when_asked(monkeypatch):
+    system = object()
+    monkeypatch.setattr(dns_records.dns.resolver, "Resolver", lambda **options: system)
+    monkeypatch.setenv(dns_records.SERVERS_VARIABLE, "System")
+    assert dns_records.configured_resolver() is system
+
+
+def test_dns_resolver_setting_that_is_not_an_address(monkeypatch):
+    monkeypatch.setenv(dns_records.SERVERS_VARIABLE, "not-an-address")
+    assert code_of(dns_records.configured_resolver) == "unavailable"
+
+
+def test_an_empty_certificate_list_is_asked_about_again():
+    sleeps = []
+    lookup = crtsh(
+        httpx2.Response(200, json=[]), httpx2.Response(200, json=CERTIFICATES), sleeps=sleeps
+    )
+    assert lookup("example.com").certificate_count > 0
+    assert sleeps == [certificates.RETRY_DELAYS_SECONDS[0]]
+
+
+def test_requests_accept_the_rdap_media_type():
+    seen = []
+
+    def handle(request):
+        seen.append(request.headers["accept"])
+        return httpx2.Response(200, content=b"{}")
+
+    https_get(
+        "https://rdap.example/domain/example.com",
+        service="RDAP",
+        allowed_hosts={"rdap.example"},
+        timeout=1.0,
+        max_bytes=100,
+        transport=httpx2.MockTransport(handle),
+    )
+    assert "application/rdap+json" in seen[0]

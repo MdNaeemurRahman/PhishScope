@@ -12,18 +12,17 @@ $ uv run phishscope check http://paypa1-secure.example/verify \
 
 URL:      hxxp://paypa1-secure[.]example/verify
 Version:  B (tools)
-Model:    asked for claude-opus-5-6, answered by claude-opus-5-6
+Model:    asked for claude-sonnet-5-6, answered by claude-sonnet-5-6
 Verdict:  phishing, confidence high
 
 Evidence:
-  [verified] phishing inspect_url brand_matches[0].matched_text: The host name contains
-             "paypa1", a lookalike of PayPal with the digit 1 in place of the letter l.
-  [verified] phishing lookup_domain_registration age_days: The domain was 3 days old at
-             the date of the evidence, 2026-12-20.
-  [verified] neutral  lookup_dns mx: The domain has no MX records, which is weak evidence
-             on its own.
+  [verified] phishing inspect_url brand_matches[0].matched_text = paypa1: The host
+             contains "paypa1", a lookalike of PayPal that uses the digit 1.
+  [verified] phishing lookup_domain_registration age_days = 3: The domain's age in
+             days was 3 as of 2026-12-20.
+  [verified] neutral  lookup_dns mx = []: No MX records were returned for the domain.
   ...
-Grounding: 10 of 10 cited facts verified, 1 with no tool.
+Grounding: 9 of 9 cited facts verified, 1 with no tool.
 ```
 
 This is real output, shortened, on **invented evidence** for a reserved domain. It shows how the pipeline works, not how accurate it is. `[verified]` means code found the cited value in a real tool result.
@@ -70,6 +69,14 @@ uv run phishscope check http://paypa1-secure.example/verify \
 
 It runs the Claude Code program you already installed (2.1.259 or later), under your own sign-in, and counts towards your own plan's limits. PhishScope never sees or stores your Claude credentials. Built-in tools are switched off for these runs, so nothing can fetch a URL. For anything you build for other people, use an API key, as [Anthropic's terms for Claude Code](https://code.claude.com/docs/en/legal-and-compliance) ask. PhishScope is not made or endorsed by Anthropic.
 
+### Choosing a model
+
+The API backend uses `claude-opus-5-6` by default. The Claude Code backend uses `claude-sonnet-5-6`, which is easier on your plan's limits. Pick another with `--model`, which takes a model ID or `opus`, `sonnet` or `haiku`:
+
+```bash
+uv run phishscope check "https://example.com" --backend claude-code --model haiku
+```
+
 ### Inside Claude Code
 
 The repository includes `.mcp.json`, so Claude Code finds the four tools. Claude Code has web tools of its own, so start it with them switched off, and it cannot open the URL you are asking about:
@@ -85,7 +92,7 @@ Then ask: *Triage hxxps://suspicious-site[.]com/login using the phishscope tools
 | Command | What it does |
 |---|---|
 | `phishscope setup` | Choose a backend and save your API key |
-| `phishscope check URL` | Assess one URL. `--version A\|B\|C`, `--backend`, `--replay DIR`, `--json` |
+| `phishscope check URL` | Assess one URL. `--version A\|B\|C`, `--backend`, `--model`, `--replay DIR`, `--json` |
 | `phishscope eval run` | Run one version over the dev or test split |
 | `phishscope eval injection` | Run the prompt injection test |
 | `phishscope eval report` | Write `results/summary.md` and `summary.json` |
@@ -96,8 +103,9 @@ Without `--version`, `check` uses C if the Skill has been written, otherwise B, 
 |---|---|
 | `ANTHROPIC_API_KEY` | none |
 | `PHISHSCOPE_BACKEND` | `api` |
-| `PHISHSCOPE_MODEL` | `claude-opus-5-6` |
+| `PHISHSCOPE_MODEL` | `claude-opus-5-6` on `api`, `claude-sonnet-5-6` on `claude-code` |
 | `PHISHSCOPE_EFFORT` | `medium` |
+| `PHISHSCOPE_DNS_SERVERS` (environment only) | `1.1.1.1,8.8.8.8`. IP addresses with commas, or `system` |
 
 Exit codes: `0` verdict, `1` no verdict (for example a refusal), `2` bad input or the Skill is not written, `3` cost approval needed, `4` the backend is not ready or a run had to stop.
 
@@ -118,7 +126,7 @@ flowchart LR
 |---|---|---|
 | `inspect_url` | Parsed parts, punycode, subdomain depth, IP host, shared hosting, brand lookalikes | none |
 | `lookup_domain_registration` | Registration date, age in days, registrar | RDAP |
-| `lookup_dns` | A, MX, NS and TXT records | your DNS resolver |
+| `lookup_dns` | A, MX, NS and TXT records | public DNS resolvers |
 | `lookup_certificates` | First certificate date, issuer, related host names | crt.sh |
 
 Design choices:
@@ -127,6 +135,7 @@ Design choices:
 - **Anthropic's tool runner, not Claude Managed Agents.** The MCP server runs on your machine, and showing that integration is the point. Managed Agents would host the loop for you, but the server would then need to be reachable from outside.
 - **Snapshots.** Phishing domains vanish within days, so evidence is saved when the dataset is collected and replayed during evaluation. Domain age is counted from that date.
 - **Grounding is checked in code.** Every cited fact names a tool, a field and a value, and the value must exist in that tool's result.
+- **DNS that does not filter.** Lookups go to public resolvers, not your system's. A filtering resolver answers "no such domain" for a blocked phishing site, which is false evidence.
 - **One URL per run.** While a check runs, the tools refuse any other URL, so text injected into a record cannot redirect them.
 - **Refusals are outcomes.** They are counted, never retried silently. On the API backend, server-side fallbacks are on, and the model that answered is recorded.
 
@@ -181,11 +190,11 @@ More than five paid cases need a finished pilot and an approved amount, and the 
 ## Safety and limits
 
 - The analysed URL is never opened. Lookups send only a host or domain name to RDAP, DNS and crt.sh. The web services are called over HTTPS, with no redirects followed.
-- **DNS lookups can be seen** by whoever runs the domain's name servers.
+- **DNS lookups can be seen** by Cloudflare and Google, whose public resolvers are the default, and by whoever runs the domain's name servers. Some company networks block outside DNS: set `PHISHSCOPE_DNS_SERVERS` there.
 - **The full URL is sent to Anthropic.** The default model requires 30-day data retention. Reported links can contain email addresses or login tokens: remove them first.
 - Text from URLs, DNS records and registries is written by strangers, possibly attackers. It is passed to the model as data, which lowers the risk of prompt injection but does not remove it.
 - Many country domains (such as `.io`, `.co`, `.de`, `.ru`) have no public RDAP service, so domain age is missing for them.
-- crt.sh is slow and often fails. Failed lookups are reported as missing evidence.
+- crt.sh is slow, often fails, and sometimes returns nothing for a domain that has certificates. Failed lookups are reported as missing evidence, and a count of 0 means little.
 - Brand matching covers a short list of well-known names.
 
 ## Next steps

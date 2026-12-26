@@ -17,12 +17,15 @@ DEFAULT_SKILL_PATH = PROJECT_ROOT / ".claude" / "skills" / "url-triage" / "SKILL
 
 BACKENDS = ("api", "claude-code")
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
-DEFAULTS = {
-    "PHISHSCOPE_BACKEND": "api",
-    "PHISHSCOPE_MODEL": "claude-opus-5-6",
-    "PHISHSCOPE_EFFORT": "medium",
+DEFAULTS = {"PHISHSCOPE_BACKEND": "api", "PHISHSCOPE_EFFORT": "medium"}
+# Claude Code runs count against the user's own plan, so they default to the cheaper model.
+DEFAULT_MODELS = {"api": "claude-opus-5-6", "claude-code": "claude-sonnet-5-6"}
+MODEL_ALIASES = {
+    "opus": "claude-opus-5-6",
+    "sonnet": "claude-sonnet-5-6",
+    "haiku": "claude-haiku-5-5",
 }
-DOTENV_NAMES = frozenset({"ANTHROPIC_API_KEY", *DEFAULTS})
+DOTENV_NAMES = frozenset({"ANTHROPIC_API_KEY", "PHISHSCOPE_MODEL", *DEFAULTS})
 
 MAX_TOKENS = 16_000
 MAX_TURNS = 8  # model replies in one check
@@ -62,6 +65,7 @@ def read_env_file(path: Path) -> dict[str, str]:
 def load_config(
     backend: str | None = None,
     *,
+    model: str | None = None,
     environ: Mapping[str, str] | None = None,
     env_file: Path | None = None,
 ) -> Config:
@@ -78,10 +82,11 @@ def load_config(
     effort = setting("PHISHSCOPE_EFFORT")
     if effort not in EFFORTS:
         raise ConfigError(f"PHISHSCOPE_EFFORT must be one of {', '.join(EFFORTS)}")
+    model = model or setting("PHISHSCOPE_MODEL") or DEFAULT_MODELS[backend]
     skill_path = environ.get("PHISHSCOPE_SKILL_PATH")
     return Config(
         backend=backend,
-        model=setting("PHISHSCOPE_MODEL"),
+        model=MODEL_ALIASES.get(model.lower(), model),
         effort=effort,
         api_key=setting("ANTHROPIC_API_KEY"),
         skill_path=Path(skill_path) if skill_path else DEFAULT_SKILL_PATH,

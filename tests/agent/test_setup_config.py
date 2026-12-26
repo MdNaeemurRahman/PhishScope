@@ -222,3 +222,23 @@ def test_a_byte_order_mark_in_env_is_accepted():
     config.ENV_FILE.write_text(f"ANTHROPIC_API_KEY={KEY}\n", encoding="utf-8-sig")
 
     assert config.load_config().api_key == KEY
+
+
+def test_default_model_depends_on_the_backend(tmp_path):
+    def model(backend, **options):
+        return config.load_config(backend, environ={}, env_file=tmp_path / "none", **options).model
+
+    assert model("api") == "claude-opus-5-6"
+    assert model("claude-code") == "claude-sonnet-5-6"
+    assert model("claude-code", model="opus") == "claude-opus-5-6"
+    assert model("api", model="Sonnet") == "claude-sonnet-5-6"
+    assert model("api", model="claude-invented-9") == "claude-invented-9"
+
+
+def test_model_flag_beats_environment_beats_file(tmp_path):
+    env_file = tmp_path / ".env"
+    env_file.write_text("PHISHSCOPE_MODEL=from-file\n")
+    load = lambda **options: config.load_config("api", env_file=env_file, **options).model  # noqa: E731
+    assert load(environ={}) == "from-file"
+    assert load(environ={"PHISHSCOPE_MODEL": "haiku"}) == "claude-haiku-5-5"
+    assert load(environ={"PHISHSCOPE_MODEL": "haiku"}, model="flag-model") == "flag-model"

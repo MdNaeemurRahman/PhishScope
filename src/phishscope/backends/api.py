@@ -66,9 +66,9 @@ class ApiBackend:
                 "effort": config.effort,
                 "format": {"type": "json_schema", "schema": schema},
             },
-            "fallbacks": "default",
-            "betas": [FALLBACK_BETA],
         }
+        if not config.model.startswith("claude-haiku"):  # Haiku has no server-side fallback
+            request |= {"fallbacks": "default", "betas": [FALLBACK_BETA]}
         reply = BackendReply(stop="api_error")
         try:
             if server is None:
@@ -81,11 +81,11 @@ class ApiBackend:
             ) from None
         except anthropic.NotFoundError:
             raise StopRun(
-                "The API did not find the model (HTTP 404). Check PHISHSCOPE_MODEL."
+                "The API did not find the model (HTTP 404). Check --model or PHISHSCOPE_MODEL."
             ) from None
         except anthropic.BadRequestError:
             raise StopRun(
-                "The API rejected the request (HTTP 400). Check PHISHSCOPE_MODEL and "
+                "The API rejected the request (HTTP 400). Check --model, PHISHSCOPE_MODEL and "
                 "PHISHSCOPE_EFFORT; the next request would be rejected too."
             ) from None
         except anthropic.APIError:

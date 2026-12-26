@@ -23,7 +23,13 @@ PRICES = {
     "claude-opus-5-5": Price(4, 20, 0.20),
     "claude-opus-5": Price(5, 25, 0.50),
     "claude-opus-4-8": Price(5, 25, 0.50),
+    "claude-sonnet-5-6": Price(2, 10, 0.10),
+    "claude-sonnet-5-5": Price(2, 10, 0.10),
+    "claude-sonnet-5": Price(2, 10, 0.20),
+    "claude-haiku-5-5": Price(0.10, 0.50, 0.01),
 }
+# Haiku 5.5 charges more for longer prompts. Our requests are far shorter than this.
+PROMPT_LIMITS = {"claude-haiku-5-5": 100_000}
 
 
 def request_cost(usage: dict[str, Any]) -> float | None:
@@ -53,6 +59,12 @@ def total_cost(requests: list[dict[str, Any]]) -> float | None:
 def _token_cost(tokens: dict[str, Any], model: str | None) -> float | None:
     price = PRICES.get(model)
     if price is None:
+        return None
+    prompt = sum(
+        tokens.get(name) or 0
+        for name in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
+    )
+    if prompt > PROMPT_LIMITS.get(model, prompt):
         return None
     return (
         (tokens.get("input_tokens") or 0) * price.input
