@@ -479,10 +479,4 @@ Both: tests run offline. Each `conftest.py` has an automatic fixture that makes 
 
 **Joint check, by the coordinator:** a mocked Claude run of version B over stdio against A's real server on `examples/snapshots`, giving a verdict with grounded facts. Then one real `phishscope check --backend claude-code --replay examples/snapshots` by the owner's choice, since it uses their plan.
 
-## 9. README outline
 
-What it does and a short demo; results table (`not run` until it has been); quick start; how it works, including why the tool runner is used and not Claude Managed Agents (the MCP server runs locally and the integration is the point); how it was evaluated and its limits; **What I learned and where it fails**; safety notes and next steps. Quick start shows `phishscope setup` with an API key first, then this note:
-
-> **No API key?** For local testing you can use `--backend claude-code`. It runs the Claude Code program you already installed, under your own sign-in, and counts towards your own plan's limits. PhishScope never sees or stores your Claude credentials. For anything you build for other people, use an API key, as [Anthropic's terms for Claude Code](https://code.claude.com/docs/en/legal-and-compliance) ask. PhishScope is not made or endorsed by Anthropic.
-
-The "What I learned" section is in the owner's voice. It holds findings from hand testing until the evaluation is run, then answers *Where does the agent fail?*, *Did the tools and the Skill help, and why?* and *What would you change first?* State that it is a research prototype, not a replacement for a security product.
