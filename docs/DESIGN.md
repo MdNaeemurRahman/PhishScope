@@ -485,4 +485,4 @@ What it does and a short demo; results table (`not run` until it has been); quic
 
 > **No API key?** For local testing you can use `--backend claude-code`. It runs the Claude Code program you already installed, under your own sign-in, and counts towards your own plan's limits. PhishScope never sees or stores your Claude credentials. For anything you build for other people, use an API key, as [Anthropic's terms for Claude Code](https://code.claude.com/docs/en/legal-and-compliance) ask. PhishScope is not made or endorsed by Anthropic.
 
-The "What I learned" section is a marked template for the owner with the questions *Where does the agent fail?*, *Did the tools and the Skill help, and why?* and *What would you change first?* and no answers. State that it is a research prototype, not a replacement for a security product.
+The "What I learned" section is in the owner's voice. It holds findings from hand testing until the evaluation is run, then answers *Where does the agent fail?*, *Did the tools and the Skill help, and why?* and *What would you change first?* State that it is a research prototype, not a replacement for a security product.

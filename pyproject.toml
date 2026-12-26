@@ -3,7 +3,8 @@ name = "phishscope"
 version = "0.1.0"
 description = "Phishing URL triage: an MCP evidence server, a Claude agent and an evaluation"
 readme = "README.md"
-license = "MIT"
+license = "LicenseRef-Proprietary"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
 dependencies = [
     "anthropic[mcp]>=2.25,<3",
