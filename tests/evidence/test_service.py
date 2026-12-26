@@ -313,7 +313,7 @@ def test_only_lookup_services_are_contacted_and_only_with_the_domain():
     fetchers = Fetchers(
         registration=RdapLookup(transport),
         dns=DnsLookup(Resolver()),
-        certificates=CrtShLookup(transport),
+        certificates=CrtShLookup(transport, sleep=lambda _: None),
     )
     url = "https://SECRETUSER:SECRETPASS@www.example.com:8443/SECRETPATH?q=SECRETQUERY#SECRETFRAG"
     live = EvidenceService("live", fetchers=fetchers)
@@ -324,6 +324,7 @@ def test_only_lookup_services_are_contacted_and_only_with_the_domain():
         "https://data.iana.org/rdap/dns.json",
         "https://rdap.example/domain/example.com",
         "https://crt.sh/?q=example.com&output=json",
+        "https://crt.sh/?q=example.com&output=json",  # asked again after an empty list
     ]
     for request in requests:
         assert request.method == "GET"

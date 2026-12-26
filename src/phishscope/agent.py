@@ -1,5 +1,6 @@
 """One check of one URL, the same for both backends."""
 
+import os
 import sys
 from pathlib import Path
 
@@ -10,6 +11,7 @@ from pydantic import ValidationError
 
 from phishscope.backends import Backend
 from phishscope.config import DATA_DIR, Config
+from phishscope.evidence.dns_records import SERVERS_VARIABLE
 from phishscope.grounding import check_grounding
 from phishscope.prompts import system_prompt, user_message
 from phishscope.urls import defang_url, normalize_url
@@ -21,15 +23,16 @@ RETRIED = ("schema_failed", "invalid_output")
 def server_parameters(url: str, *, replay_dir: Path | None = None) -> StdioServerParameters:
     """How to start the MCP server for one URL. It can look up that URL and no other."""
     directory = replay_dir if replay_dir is not None else DATA_DIR / "snapshots"
+    env = {
+        "PHISHSCOPE_MODE": "live" if replay_dir is None else "replay",
+        "PHISHSCOPE_SNAPSHOT_DIR": str(Path(directory).resolve()),
+        "PHISHSCOPE_TARGET_URL": normalize_url(url),
+    }
+    if resolvers := os.environ.get(SERVERS_VARIABLE):
+        env[SERVERS_VARIABLE] = resolvers
+    # The server gets these and a few like HOME and PATH, never the API key.
     return StdioServerParameters(
-        command=sys.executable,
-        args=["-m", "phishscope.mcp_server"],
-        # The server gets these and a few like HOME and PATH, never the API key.
-        env={
-            "PHISHSCOPE_MODE": "live" if replay_dir is None else "replay",
-            "PHISHSCOPE_SNAPSHOT_DIR": str(Path(directory).resolve()),
-            "PHISHSCOPE_TARGET_URL": normalize_url(url),
-        },
+        command=sys.executable, args=["-m", "phishscope.mcp_server"], env=env
     )
 
 

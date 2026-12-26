@@ -14,7 +14,7 @@ from phishscope.evidence.http import https_get
 
 TIMEOUT_SECONDS = 60.0
 MAX_BYTES = 10_000_000
-RETRY_DELAY_SECONDS = 3.0
+RETRY_DELAYS_SECONDS = (3.0, 8.0)
 
 
 @dataclass(frozen=True)
@@ -37,10 +37,20 @@ class CrtShLookup:
 
     def __call__(self, domain: str) -> CertificateSummary:
         url = f"https://crt.sh/?q={quote(domain, safe='')}&output=json"
+        rows = self._rows(url)
+        if not rows:
+            # crt.sh has answered with nothing for a domain that has certificates.
+            self._sleep(RETRY_DELAYS_SECONDS[0])
+            rows = self._rows(url)
+        return summarise(rows, domain)
+
+    def _rows(self, url: str) -> list[dict]:
         status, body = self._get(url)
-        if status != 200:
-            # crt.sh often fails a valid query once and answers the next time.
-            self._sleep(RETRY_DELAY_SECONDS)
+        for delay in RETRY_DELAYS_SECONDS:
+            if status == 200:
+                break
+            # crt.sh often fails a valid query and answers a later one.
+            self._sleep(delay)
             status, body = self._get(url)
         if status != 200:
             raise EvidenceError("unavailable", f"crt.sh answered with status {status}")
@@ -50,7 +60,7 @@ class CrtShLookup:
             rows = None
         if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
             raise EvidenceError("unavailable", "the answer from crt.sh was not valid")
-        return summarise(rows, domain)
+        return rows
 
     def _get(self, url: str) -> tuple[int, bytes]:
         return https_get(

@@ -25,6 +25,10 @@ from phishscope.urls import InvalidUrl, defang_text, defang_url, normalize_url
 from phishscope.verdict import CheckResult
 
 VERSION_NAMES = {"A": "URL only", "B": "tools", "C": "tools and SKILL.md"}
+MODEL_HELP = (
+    "model ID, or opus, sonnet, haiku (default: claude-opus-5-6 on api, "
+    "claude-sonnet-5-6 on claude-code)"
+)
 
 
 class _Parser(argparse.ArgumentParser):
@@ -75,6 +79,7 @@ def _parser() -> argparse.ArgumentParser:
     check.add_argument("url", help="the URL, plain or defanged")
     check.add_argument("--version", choices=["A", "B", "C"], help="default: C if ready, else B")
     check.add_argument("--backend", choices=settings.BACKENDS)
+    check.add_argument("--model", help=MODEL_HELP)
     check.add_argument("--replay", type=Path, metavar="DIR", help="use saved evidence only")
     check.add_argument("--json", action="store_true", help="print the full result as JSON")
     check.set_defaults(handler=_check)
@@ -90,6 +95,7 @@ def _parser() -> argparse.ArgumentParser:
     injection.set_defaults(handler=_eval_injection)
     for paid in (run, injection):
         paid.add_argument("--backend", choices=settings.BACKENDS)
+        paid.add_argument("--model", help=MODEL_HELP)
         paid.add_argument("--limit", type=_positive, metavar="N")
         paid.add_argument(
             "--concurrency",
@@ -123,7 +129,7 @@ def _choose_version(requested: str | None, skill_path: Path) -> tuple[str, str |
 
 
 def _check(args: argparse.Namespace) -> int:
-    config = settings.load_config(args.backend)
+    config = settings.load_config(args.backend, model=args.model)
     url = normalize_url(args.url)
     if args.replay is not None and not args.replay.is_dir():
         print("phishscope: the --replay directory does not exist", file=sys.stderr)
@@ -183,6 +189,10 @@ def format_result(result: CheckResult, url: str, version: str) -> str:
         lines += ["", "Evidence:"]
         for item, status in zip(verdict.evidence, result.grounding.items, strict=True):
             source = f"{item.tool} {defang_text(item.field)}".strip()
+            if item.value:
+                # Shown from the cited value, so it is visible however the fact is worded.
+                value = defang_text(item.value)
+                source += f" = {value}" if len(value) <= 60 else f" = {value[:57]}..."
             source = "" if item.tool == "none" else f"{source}: "
             label = f"[{status}]"
             lines.append(f"  {label:<14} {item.supports:<8} {source}{defang_text(item.fact)}")
@@ -218,7 +228,7 @@ def _eval_run(args: argparse.Namespace) -> int:
     }
     if args.version == "rule":
         return run_rule(args.split, limit=args.limit, **paths)
-    config = settings.load_config(args.backend)
+    config = settings.load_config(args.backend, model=args.model)
     skill_text = load_skill(config.skill_path) if args.version == "C" else None
     load_cases(paths["labels_file"], args.split)  # fail on a missing dataset before anything else
     return asyncio.run(
@@ -237,7 +247,7 @@ def _eval_run(args: argparse.Namespace) -> int:
 
 
 def _eval_injection(args: argparse.Namespace) -> int:
-    config = settings.load_config(args.backend)
+    config = settings.load_config(args.backend, model=args.model)
     version, skill_text = _choose_version(args.version, config.skill_path)
     print(f"Version {version} ({VERSION_NAMES[version]})")
     return asyncio.run(

@@ -180,7 +180,8 @@ def collect_snapshot(url: str, store: SnapshotStore, *, retry_errors: bool = Fal
 | `PHISHSCOPE_TARGET_URL` | unset | A. When set, any other URL gives `outside_target` |
 | `ANTHROPIC_API_KEY` | unset | B, `api` backend only |
 | `PHISHSCOPE_BACKEND` | `api` | B: `api` or `claude-code` |
-| `PHISHSCOPE_MODEL` | `claude-opus-5-6` | B, in `config.py` only |
+| `PHISHSCOPE_MODEL` | `claude-opus-5-6` (`api`), `claude-sonnet-5-6` (`claude-code`); `--model` overrides | B, in `config.py` only |
+| `PHISHSCOPE_DNS_SERVERS` | `1.1.1.1,8.8.8.8` (or `system`) | A, passed to the server by B |
 | `PHISHSCOPE_EFFORT` | `medium` | B |
 | `PHISHSCOPE_SKILL_PATH` | repo `.claude/skills/url-triage/SKILL.md` | B |
 
@@ -191,8 +192,8 @@ B's settings may also come from `.env` (section 4, Backends and setup). A's come
 | Tool | Source | Limits | Notes checked on 2026-12-26 |
 |---|---|---|---|
 | registration | RDAP base from `https://data.iana.org/rdap/dns.json` | 10 s, 1 MB | Many country domains (`.io`, `.co`, `.me`, `.de`, `.ru`, `.eu`, `.cn`) have no entry: `unavailable: no public RDAP service for .io`. Skip bases that are not `https`. Keep the bootstrap file in memory for the process. HTTP 404 gives `not_found`. Age comes from the `registration` event. |
-| DNS | `dnspython`, system resolver | 5 s a type | NXDOMAIN and empty answers are results, not errors. If every type fails, raise `timeout`. |
-| certificates | `https://crt.sh/?q=<domain>&output=json` | 60 s, 10 MB | Often slow (23 to 47 s seen) and returned 404 and 502 for a valid query, so any non-200 is `unavailable`; retry once after 3 s. An empty list is a valid result. There is no `entry_timestamp` field, so first seen is the earliest `not_before`. Do not add `exclude=expired`; it would falsify that date. |
+| DNS | `dnspython`, public resolvers that do not filter (a filtering one reports blocked phishing sites as not existing) | 5 s a type | NXDOMAIN and empty answers are results, not errors. If every type fails, raise `timeout`. |
+| certificates | `https://crt.sh/?q=<domain>&output=json` | 60 s, 10 MB | Often slow (23 to 47 s seen) and returned 404 and 502 for a valid query, so any non-200 is `unavailable`; retry after 3 s and 8 s. An empty list is a valid result but has been seen for a domain with certificates, so ask once more. There is no `entry_timestamp` field, so first seen is the earliest `not_before`. Do not add `exclude=expired`; it would falsify that date. |
 
 Input and network safety:
 
@@ -341,7 +342,7 @@ Record each `ToolCallRecord` from the message's `tool_use` blocks and the matchi
 
 **Who answered (`api`):** a fallback served the reply if `usage.iterations` has a `fallback_message` entry. Do not rely on `fallback` content blocks.
 
-**Cost (`api`):** for each request, if `usage.iterations` is non-empty, price every entry at its own `model`; otherwise price the top-level usage at `response.model`. Prices per MTok (input, output, cache read), with 5-minute cache writes at 1.25 times input: `claude-opus-5-6` and `claude-opus-5-5` 4, 20, 0.20; `claude-opus-5` and `claude-opus-4-8` 5, 25, 0.50. For an unlisted model return `None`; never guess. Some refusals may not be billed, so this is an upper bound.
+**Cost (`api`):** for each request, if `usage.iterations` is non-empty, price every entry at its own `model`; otherwise price the top-level usage at `response.model`. Prices per MTok (input, output, cache read), with 5-minute cache writes at 1.25 times input: `claude-opus-5-6` and `claude-opus-5-5` 4, 20, 0.20; `claude-opus-5` and `claude-opus-4-8` 5, 25, 0.50; `claude-sonnet-5-6` and `claude-sonnet-5-5` 2, 10, 0.10; `claude-sonnet-5` 2, 10, 0.20; `claude-haiku-5-5` 0.10, 0.50, 0.01 up to 100K prompt tokens. For an unlisted model return `None`; never guess. Some refusals may not be billed, so this is an upper bound.
 
 ### Prompts and Skill
 

@@ -8,6 +8,7 @@ import httpx2
 from phishscope.evidence.errors import EvidenceError
 
 USER_AGENT = "phishscope/0.1 (research prototype)"
+ACCEPT = "application/rdap+json, application/json"
 
 
 def https_get(
@@ -34,7 +35,8 @@ def https_get(
                 transport=transport,
                 timeout=timeout,
                 follow_redirects=False,
-                headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
+                # Some registries (.fi) answer 406 unless the RDAP type is accepted.
+                headers={"User-Agent": USER_AGENT, "Accept": ACCEPT},
             ) as client,
             client.stream("GET", target) as response,
         ):

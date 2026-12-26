@@ -1,4 +1,11 @@
-"""A, MX, NS and TXT records from the system resolver."""
+"""A, MX, NS and TXT records, by default from public resolvers that do not filter.
+
+A filtering resolver (an ISP, a router or security software may run one) answers "no such
+domain" for a blocked phishing site. That is false evidence, and it follows someone's
+blocklist, which would leak labels into an evaluation.
+"""
+
+import os
 
 import dns.exception
 import dns.name
@@ -8,6 +15,8 @@ from phishscope.contracts import DnsRecords
 from phishscope.evidence.errors import EvidenceError
 
 SECONDS_PER_TYPE = 5.0
+PUBLIC_RESOLVERS = ("1.1.1.1", "8.8.8.8")
+SERVERS_VARIABLE = "PHISHSCOPE_DNS_SERVERS"  # IP addresses with commas, or "system"
 
 
 class DnsLookup:
@@ -20,7 +29,7 @@ class DnsLookup:
         self._resolver = resolver
 
     def __call__(self, host: str, domain: str) -> DnsRecords:
-        resolver = self._resolver or _system_resolver()
+        resolver = self._resolver or configured_resolver()
         records: dict[str, list] = {}
         failed: list[str] = []
         host_exists = True
@@ -58,11 +67,18 @@ class DnsLookup:
         )
 
 
-def _system_resolver() -> dns.resolver.Resolver:
+def configured_resolver() -> dns.resolver.Resolver:
+    """The resolver named by PHISHSCOPE_DNS_SERVERS, or the public ones."""
+    setting = os.environ.get(SERVERS_VARIABLE, "").strip()
     try:
-        return dns.resolver.Resolver()
-    except dns.exception.DNSException:
-        raise EvidenceError("unavailable", "no DNS resolver is configured") from None
+        if setting.lower() == "system":
+            return dns.resolver.Resolver()
+        resolver = dns.resolver.Resolver(configure=False)
+        servers = [server.strip() for server in setting.split(",") if server.strip()]
+        resolver.nameservers = servers or list(PUBLIC_RESOLVERS)
+    except (dns.exception.DNSException, ValueError):
+        raise EvidenceError("unavailable", "no usable DNS resolver is configured") from None
+    return resolver
 
 
 def _name(name: dns.name.Name) -> str:

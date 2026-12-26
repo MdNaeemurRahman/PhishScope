@@ -59,7 +59,8 @@ DESCRIPTIONS: dict[ToolName, str] = {
     "lookup_certificates": (
         "Certificate transparency records for the URL's domain, from crt.sh: certificate count,"
         " first date seen, latest issuer and related host names. as_of is the date of the"
-        " evidence." + _APPLIES_TO + _UNTRUSTED
+        " evidence. A count of 0 is weak evidence: the service sometimes returns nothing for a"
+        " domain that has certificates." + _APPLIES_TO + _UNTRUSTED
     ),
 }
 
