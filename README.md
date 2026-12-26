@@ -29,7 +29,7 @@ This is real output, shortened, on **invented evidence** for a reserved domain. 
 
 ## Results
 
-**The evaluation has not been run yet.** There are no accuracy numbers to report.
+**The evaluation has not been run yet.** There are no accuracy numbers to report. Early findings from hand testing are under [What I learned](#what-i-learned-and-where-it-fails).
 
 | Version | Setup | Phishing caught | Wrongly flagged | Uncertain | Grounded facts | Cost per URL |
 |---|---|---|---|---|---|---|
@@ -143,7 +143,7 @@ The full design is in [`docs/DESIGN.md`](docs/DESIGN.md).
 
 ## The Skill
 
-`.claude/skills/url-triage/SKILL.md` holds the triage method, written by the project's author. It is **still a template**: it contains the questions and no answers, and version C refuses to run until it is written. Both Claude Code and the command line agent read this one file.
+`.claude/skills/url-triage/SKILL.md` is where my triage method goes. It is **still a template**: it contains the questions and no answers, and version C refuses to run until it is written. Both Claude Code and the command line agent read this one file.
 
 ## Evaluation
 
@@ -174,18 +174,30 @@ More than five paid cases need a finished pilot and an approved amount, and the 
 **Limits to read any result with:**
 
 - With 30 URLs per class the intervals are wide. Small differences cannot be shown.
-- The benign set is partly hand picked, so it reflects what its author chose.
+- The benign set is partly hand picked, so it reflects my own choices.
 - Grounding proves a cited value exists, not that the conclusion drawn from it is right. It does not check vague amounts such as "a week ago".
 - The injection test uses reserved domains, which Claude may recognise as invented.
 - The two backends are not the same experiment. Claude Code adds its own context and handles refusals itself, so their results are kept apart. Publish headline numbers from the API.
 
 ## What I learned and where it fails
 
-*To be written by the author after the evaluation.*
+These are early findings from trying it by hand. The evaluation has not been run, so none of them is an accuracy figure.
 
-- Where does the agent fail?
-- Did the tools and the Skill help, and why?
-- What would you change first?
+- **Wrong evidence is worse than missing evidence.** I checked a suspicious look-alike login address, `g2glogin[.]pro`, and the DNS tool said the host did not exist. It did exist: the resolver on my network was filtering it, and the agent had no way to know. Lookups now go to resolvers that do not filter.
+- **A verdict can rest on the model's memory.** After the fix the same address was judged `phishing` with medium confidence. The key reason, that it imitates a gaming marketplace, came from Claude's general knowledge because that brand is not on my short list. The report marks it `[no tool]`. I have not confirmed the verdict.
+- **Offline tests did not show everything.** They all passed while the registration lookup for a real Finnish `.fi` site failed, until PhishScope asked for the data in the right format.
+- **Free public sources are patchy.** On 12 well-known legitimate sites:
+
+  | Tool | Answered |
+  |---|---|
+  | URL inspection | 12 of 12 |
+  | DNS | 12 of 12 |
+  | Registration date | 9 of 12 (no public service for `.de`, `.io`, `.se`) |
+  | Certificate history | 6 of 12 (crt.sh returned errors) |
+
+- **No false alarm so far, on very little.** Full checks on four legitimate sites, one of them a login page, all came back `benign`, even with some lookups missing. Four is too few to say how often it wrongly flags a site.
+
+**What I would change first:** the certificate history, which failed on half of those sites. Whether the tools and the Skill actually help is still open, and the evaluation is there to answer it.
 
 ## Safety and limits
 
@@ -203,4 +215,4 @@ Collect the dataset and run the evaluation, record a short demo, compare a cheap
 
 ## Licence
 
-[MIT](LICENSE)
+Copyright (c) 2026 Md Naeemur Rahman. **All rights reserved.** You may read the code here, but using, copying, changing or sharing it needs my written permission. See [LICENSE](LICENSE).
